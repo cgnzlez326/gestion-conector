@@ -1,0 +1,68 @@
+<?php
+/**
+ * Plugin Name: Gestión – Conector
+ * Description: Expone la configuración de la tienda y registra ventas en local como pedidos de WooCommerce para la app de gestión.
+ * Version: 0.1.0
+ * Author: Gestión
+ * Requires at least: 6.5
+ * Requires PHP: 8.2
+ * Requires Plugins: woocommerce
+ * Text Domain: gestion-conector
+ *
+ * @package Gestion_Conector
+ */
+
+declare(strict_types=1);
+
+if ( ! defined( 'ABSPATH' ) ) {
+	exit;
+}
+
+define( 'GESTION_CONECTOR_VERSION', '0.1.0' );
+define( 'GESTION_CONECTOR_FILE', __FILE__ );
+define( 'GESTION_CONECTOR_DIR', plugin_dir_path( __FILE__ ) );
+
+require_once GESTION_CONECTOR_DIR . 'includes/class-ajustes.php';
+require_once GESTION_CONECTOR_DIR . 'includes/class-rest-api.php';
+
+/**
+ * Declara compatibilidad con HPOS (Custom Order Tables) de WooCommerce.
+ */
+add_action(
+	'before_woocommerce_init',
+	static function (): void {
+		if ( class_exists( \Automattic\WooCommerce\Utilities\FeaturesUtil::class ) ) {
+			\Automattic\WooCommerce\Utilities\FeaturesUtil::declare_compatibility(
+				'custom_order_tables',
+				GESTION_CONECTOR_FILE,
+				true
+			);
+		}
+	}
+);
+
+/**
+ * Inicializa el plugin cuando WooCommerce está activo.
+ */
+add_action(
+	'plugins_loaded',
+	static function (): void {
+		if ( ! class_exists( 'WooCommerce' ) ) {
+			add_action(
+				'admin_notices',
+				static function (): void {
+					echo '<div class="notice notice-error"><p>';
+					echo esc_html__( 'Gestión – Conector requiere WooCommerce activo para funcionar.', 'gestion-conector' );
+					echo '</p></div>';
+				}
+			);
+			return;
+		}
+
+		$ajustes  = new Gestion_Conector_Ajustes();
+		$rest_api = new Gestion_Conector_Rest_Api( $ajustes );
+
+		$ajustes->registrar();
+		$rest_api->registrar();
+	}
+);
