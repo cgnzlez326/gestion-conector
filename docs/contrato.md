@@ -57,6 +57,7 @@ Registra una venta en el local como pedido de WooCommerce.
 - `metodo_pago`: `efectivo` o `tarjeta`.
 - Crea el pedido con `created_via = gestion`, guarda `id_venta` como meta del pedido y lo deja en estado `completed`, de modo que WooCommerce descuente el stock con su lógica nativa.
 - Stock insuficiente o producto inexistente: **409** o **404**, sin crear pedido.
+- Productos no publicados responden **404**; productos variables padre (o tipos no soportados) responden **400**; si el bloqueo de concurrencia de ventas está ocupado, responde **503**.
 - Respuesta **201** (nuevo) o **200** (duplicado):
 
 ```json

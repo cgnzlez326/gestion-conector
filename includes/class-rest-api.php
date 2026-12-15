@@ -16,9 +16,11 @@ if ( ! defined( 'ABSPATH' ) ) {
  */
 class Gestion_Conector_Rest_Api {
 
-	private const NAMESPACE     = 'gestion/v1';
-	public const META_ID_VENTA  = '_gestion_id_venta';
+	private const NAMESPACE       = 'gestion/v1';
+	public const META_ID_VENTA    = '_gestion_id_venta';
 	private const METODOS_VALIDOS = [ 'efectivo', 'tarjeta' ];
+	private const LOCK_VENTAS     = 'gestion_ventas';
+	private const LOCK_TIMEOUT    = 5;
 
 	private Gestion_Conector_Ajustes $ajustes;
 
@@ -182,10 +184,10 @@ class Gestion_Conector_Rest_Api {
 	 */
 	public function registrar_venta( WP_REST_Request $request ): WP_REST_Response|WP_Error {
 		$datos = $request->get_json_params();
-		if ( ! is_array( $datos ) ) {
+		if ( ! is_array( $datos ) || array_is_list( $datos ) ) {
 			return new WP_Error(
 				'gestion_payload_invalido',
-				'El cuerpo de la solicitud debe ser JSON válido.',
+				'El cuerpo de la solicitud debe ser un objeto JSON válido.',
 				[ 'status' => 400 ]
 			);
 		}
@@ -215,34 +217,11 @@ class Gestion_Conector_Rest_Api {
 		}
 
 		$items_entrada = $datos['items'] ?? null;
-		if ( ! is_array( $items_entrada ) || empty( $items_entrada ) ) {
+		if ( ! is_array( $items_entrada ) || empty( $items_entrada ) || ! array_is_list( $items_entrada ) ) {
 			return new WP_Error(
 				'gestion_items_requeridos',
 				'Debes enviar al menos un ítem en la venta.',
 				[ 'status' => 400 ]
-			);
-		}
-
-		// Idempotencia: buscar si ya existe un pedido con este id_venta.
-		$pedido_existente = $this->buscar_pedido_por_id_venta( $id_venta );
-		if ( $pedido_existente instanceof WC_Order ) {
-			$product_ids = [];
-			foreach ( $pedido_existente->get_items() as $item ) {
-				if ( $item instanceof WC_Order_Item_Product ) {
-					$pid = $item->get_variation_id() > 0 ? $item->get_variation_id() : $item->get_product_id();
-					if ( $pid > 0 ) {
-						$product_ids[] = $pid;
-					}
-				}
-			}
-
-			return new WP_REST_Response(
-				[
-					'pedido_id' => $pedido_existente->get_id(),
-					'duplicado' => true,
-					'stock'     => $this->obtener_stock_actual( array_values( array_unique( $product_ids ) ) ),
-				],
-				200
 			);
 		}
 
@@ -251,7 +230,7 @@ class Gestion_Conector_Rest_Api {
 		$items_normalizados      = [];
 
 		foreach ( $items_entrada as $item ) {
-			if ( ! is_array( $item ) ) {
+			if ( ! is_array( $item ) || array_is_list( $item ) ) {
 				return new WP_Error(
 					'gestion_item_invalido',
 					'Cada ítem debe ser un objeto con product_id y cantidad.',
@@ -259,13 +238,13 @@ class Gestion_Conector_Rest_Api {
 				);
 			}
 
-			$product_id = isset( $item['product_id'] ) ? absint( $item['product_id'] ) : 0;
-			$cantidad   = isset( $item['cantidad'] ) ? absint( $item['cantidad'] ) : 0;
+			$product_id = array_key_exists( 'product_id', $item ) ? $this->parsear_entero_positivo( $item['product_id'] ) : null;
+			$cantidad   = array_key_exists( 'cantidad', $item ) ? $this->parsear_entero_positivo( $item['cantidad'] ) : null;
 
-			if ( $product_id <= 0 || $cantidad <= 0 ) {
+			if ( null === $product_id || null === $cantidad ) {
 				return new WP_Error(
 					'gestion_item_invalido',
-					'Cada ítem debe indicar un product_id y una cantidad mayores a cero.',
+					'Cada ítem debe indicar un product_id y una cantidad enteros positivos.',
 					[ 'status' => 400 ]
 				);
 			}
@@ -277,81 +256,169 @@ class Gestion_Conector_Rest_Api {
 			];
 		}
 
-		// Validar existencia y stock antes de crear el pedido.
-		$productos = [];
-		foreach ( $cantidades_por_producto as $product_id => $cantidad_total ) {
-			$producto = wc_get_product( $product_id );
-			if ( ! $producto instanceof WC_Product || 'trash' === $producto->get_status() ) {
-				return new WP_Error(
-					'gestion_producto_no_encontrado',
-					sprintf( 'El producto %d no existe.', $product_id ),
-					[ 'status' => 404 ]
-				);
-			}
+		global $wpdb;
 
-			if ( $producto->managing_stock() ) {
-				$disponible = (int) $producto->get_stock_quantity();
-				if ( $disponible < $cantidad_total ) {
-					return new WP_Error(
-						'gestion_stock_insuficiente',
-						sprintf(
-							'Stock insuficiente para el producto %d (disponible: %d, solicitado: %d).',
-							$product_id,
-							$disponible,
-							$cantidad_total
-						),
-						[ 'status' => 409 ]
-					);
-				}
-			} elseif ( ! $producto->is_in_stock() ) {
-				return new WP_Error(
-					'gestion_stock_insuficiente',
-					sprintf( 'El producto %d está sin stock.', $product_id ),
-					[ 'status' => 409 ]
-				);
-			}
-
-			$productos[ $product_id ] = $producto;
-		}
-
-		// Crear el pedido en WooCommerce.
-		$pedido = wc_create_order(
-			[
-				'created_via' => 'gestion',
-			]
+		// shortcut: serializa todas las ventas con un único bloqueo MySQL; cambiar a bloqueo por id_venta/producto si aumenta la concurrencia en caja.
+		$bloqueo_obtenido = $wpdb->get_var(
+			$wpdb->prepare( 'SELECT GET_LOCK(%s, %d)', self::LOCK_VENTAS, self::LOCK_TIMEOUT )
 		);
 
-		if ( is_wp_error( $pedido ) ) {
+		if ( '1' !== (string) $bloqueo_obtenido ) {
 			return new WP_Error(
-				'gestion_error_crear_pedido',
-				'No se pudo crear el pedido en WooCommerce.',
-				[ 'status' => 500 ]
+				'gestion_bloqueo_ocupado',
+				'Hay otra venta en proceso en este momento. Intenta nuevamente en unos segundos.',
+				[ 'status' => 503 ]
 			);
 		}
 
-		foreach ( $items_normalizados as $item ) {
-			$pedido->add_product( $productos[ $item['product_id'] ], $item['cantidad'] );
+		try {
+			// Idempotencia: buscar si ya existe un pedido con este id_venta.
+			$pedido_existente = $this->buscar_pedido_por_id_venta( $id_venta );
+			if ( $pedido_existente instanceof WC_Order ) {
+				$product_ids = [];
+				foreach ( $pedido_existente->get_items() as $item ) {
+					if ( $item instanceof WC_Order_Item_Product ) {
+						$pid = $item->get_variation_id() > 0 ? $item->get_variation_id() : $item->get_product_id();
+						if ( $pid > 0 ) {
+							$product_ids[] = $pid;
+						}
+					}
+				}
+
+				return new WP_REST_Response(
+					[
+						'pedido_id' => $pedido_existente->get_id(),
+						'duplicado' => true,
+						'stock'     => $this->obtener_stock_actual( array_values( array_unique( $product_ids ) ) ),
+					],
+					200
+				);
+			}
+
+			// Validar existencia, estado, tipo y stock antes de crear el pedido.
+			$productos = [];
+			foreach ( $cantidades_por_producto as $product_id => $cantidad_total ) {
+				wc_delete_product_transients( $product_id );
+				$producto = wc_get_product( $product_id );
+				if ( ! $producto instanceof WC_Product || 'publish' !== $producto->get_status() ) {
+					return new WP_Error(
+						'gestion_producto_no_encontrado',
+						sprintf( 'El producto %d no existe o no está publicado.', $product_id ),
+						[ 'status' => 404 ]
+					);
+				}
+
+				if ( ! $producto->is_type( [ 'simple', 'variation' ] ) ) {
+					return new WP_Error(
+						'gestion_producto_no_soportado',
+						sprintf( 'El producto %d no se puede vender directamente; usa un producto simple o una variación.', $product_id ),
+						[ 'status' => 400 ]
+					);
+				}
+
+				if ( $producto->is_type( 'variation' ) ) {
+					$padre = wc_get_product( $producto->get_parent_id() );
+					if ( ! $padre instanceof WC_Product || 'publish' !== $padre->get_status() ) {
+						return new WP_Error(
+							'gestion_producto_no_encontrado',
+							sprintf( 'El producto %d no existe o no está publicado.', $product_id ),
+							[ 'status' => 404 ]
+						);
+					}
+				}
+
+				if ( $producto->managing_stock() ) {
+					$disponible = (int) $producto->get_stock_quantity();
+					if ( $disponible < $cantidad_total ) {
+						return new WP_Error(
+							'gestion_stock_insuficiente',
+							sprintf(
+								'Stock insuficiente para el producto %d (disponible: %d, solicitado: %d).',
+								$product_id,
+								$disponible,
+								$cantidad_total
+							),
+							[ 'status' => 409 ]
+						);
+					}
+				} elseif ( ! $producto->is_in_stock() ) {
+					return new WP_Error(
+						'gestion_stock_insuficiente',
+						sprintf( 'El producto %d está sin stock.', $product_id ),
+						[ 'status' => 409 ]
+					);
+				}
+
+				$productos[ $product_id ] = $producto;
+			}
+
+			// Crear el pedido en WooCommerce.
+			$pedido = wc_create_order(
+				[
+					'created_via' => 'gestion',
+				]
+			);
+
+			if ( is_wp_error( $pedido ) ) {
+				return new WP_Error(
+					'gestion_error_crear_pedido',
+					'No se pudo crear el pedido en WooCommerce.',
+					[ 'status' => 500 ]
+				);
+			}
+
+			foreach ( $items_normalizados as $item ) {
+				$pedido->add_product( $productos[ $item['product_id'] ], $item['cantidad'] );
+			}
+
+			$titulo_pago = 'efectivo' === $metodo_pago ? 'Efectivo (local)' : 'Tarjeta (local)';
+			$pedido->set_payment_method( 'gestion_' . $metodo_pago );
+			$pedido->set_payment_method_title( $titulo_pago );
+			$pedido->update_meta_data( self::META_ID_VENTA, $id_venta );
+			$pedido->update_meta_data( '_gestion_metodo_pago', $metodo_pago );
+			$pedido->calculate_totals();
+			$pedido->save();
+
+			// Pasar a completed para que WooCommerce ejecute el descuento nativo de stock.
+			$pedido->update_status( 'completed', 'Venta registrada en local desde Gestión.' );
+
+			return new WP_REST_Response(
+				[
+					'pedido_id' => $pedido->get_id(),
+					'duplicado' => false,
+					'stock'     => $this->obtener_stock_actual( array_keys( $cantidades_por_producto ) ),
+				],
+				201
+			);
+		} finally {
+			$wpdb->get_var(
+				$wpdb->prepare( 'SELECT RELEASE_LOCK(%s)', self::LOCK_VENTAS )
+			);
+		}
+	}
+
+	/**
+	 * Valida y convierte un valor a entero positivo estricto (int > 0 o string de solo dígitos > 0).
+	 *
+	 * @param mixed $valor Valor recibido en el JSON.
+	 * @return int|null
+	 */
+	private function parsear_entero_positivo( mixed $valor ): ?int {
+		if ( is_int( $valor ) ) {
+			return $valor > 0 ? $valor : null;
 		}
 
-		$titulo_pago = 'efectivo' === $metodo_pago ? 'Efectivo (local)' : 'Tarjeta (local)';
-		$pedido->set_payment_method( 'gestion_' . $metodo_pago );
-		$pedido->set_payment_method_title( $titulo_pago );
-		$pedido->update_meta_data( self::META_ID_VENTA, $id_venta );
-		$pedido->update_meta_data( '_gestion_metodo_pago', $metodo_pago );
-		$pedido->calculate_totals();
-		$pedido->save();
+		if ( is_string( $valor ) && 1 === preg_match( '/^[0-9]+$/', $valor ) ) {
+			$sin_ceros = ltrim( $valor, '0' );
+			if ( '' === $sin_ceros ) {
+				return null;
+			}
 
-		// Pasar a completed para que WooCommerce ejecute el descuento nativo de stock.
-		$pedido->update_status( 'completed', 'Venta registrada en local desde Gestión.' );
+			$entero = filter_var( $sin_ceros, FILTER_VALIDATE_INT );
+			return is_int( $entero ) && $entero > 0 ? $entero : null;
+		}
 
-		return new WP_REST_Response(
-			[
-				'pedido_id' => $pedido->get_id(),
-				'duplicado' => false,
-				'stock'     => $this->obtener_stock_actual( array_keys( $cantidades_por_producto ) ),
-			],
-			201
-		);
+		return null;
 	}
 
 	/**
