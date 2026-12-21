@@ -131,12 +131,12 @@ Objeto **Pedido**. 404 si no existe, si es una venta en local, un reembolso o un
 | `seguimiento` | JSON `{"numero":"ABC123"}` | Pagado, sin entregar, con entrega que admite seguimiento | Guarda el número y avisa al cliente. Permite corregirlo |
 | `listo-retiro` | — | `retiro` en `processing`, si la tienda aporta ese estado | Cambia al estado aportado |
 | `entregado` | — | Pagado y sin entregar | Estado `completed` |
-| `boleta` | `multipart/form-data`, campo `boleta` | Transferencia pagada (también ya entregada) | Envía el PDF adjunto al cliente |
+| `boleta` | `multipart/form-data`, campo `boleta` | Transferencia pagada (también ya entregada) y con correo del cliente | Envía el PDF adjunto al cliente |
 
 - En `acciones` los nombres son los mismos de la tabla.
 - Respuesta **200** con `{ "repetido": false, "pedido": { ... } }`.
 - **Repetición segura:** si el pedido ya está en el resultado pedido (mismo número, ya pagado, ya listo, ya entregado) responde 200 con `"repetido": true`, sin cambiar nada ni reenviar correos.
-- **409** si la acción no corresponde al estado actual. **404** pedido inexistente. **400** datos inválidos. **503** si otra acción tiene bloqueado el pedido. **502** si no se pudo enviar el correo de la boleta.
+- **409** si la acción no corresponde al estado actual. **404** pedido inexistente. **400** datos inválidos. **503** si otra acción tiene bloqueado el pedido. **502** si no se pudo enviar el correo de la boleta. **500** si WooCommerce no dejó el pedido en el estado esperado: el conector lo comprueba releyendo el pedido antes de responder éxito.
 - Cada acción toma un bloqueo por pedido y vuelve a leer el pedido desde la base después de obtenerlo.
 - `numero`: texto de 1 a 60 caracteres con letras, números, espacios, `.`, `-`, `_` o `/`.
 - `boleta`: PDF de hasta 5 MB, validado por contenido y no solo por extensión. **El archivo no se conserva**: se adjunta al correo y se borra; el pedido guarda la fecha, el nombre y el hash. Subir el mismo archivo ya enviado es una repetición; uno distinto se envía y reemplaza el registro.

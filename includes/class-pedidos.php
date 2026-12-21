@@ -261,9 +261,12 @@ class Gestion_Conector_Pedidos {
 				}
 
 				$order->payment_complete();
-				$order->add_order_note( 'Pago por transferencia confirmado desde Gestión.' );
 
-				$actualizado = $this->releer_pedido_sin_cache( $order->get_id() ) ?? $order;
+				$actualizado = $this->releer_pedido_sin_cache( $order->get_id() );
+				if ( ! $actualizado instanceof WC_Order || ! $actualizado->is_paid() ) {
+					return $this->error_sin_cambio();
+				}
+				$actualizado->add_order_note( 'Pago por transferencia confirmado desde Gestión.' );
 
 				return new WP_REST_Response(
 					[
@@ -388,7 +391,10 @@ class Gestion_Conector_Pedidos {
 				}
 
 				$order->update_status( $estado_retiro, 'Pedido marcado listo para retirar desde Gestión.' );
-				$actualizado = $this->releer_pedido_sin_cache( $order->get_id() ) ?? $order;
+				$actualizado = $this->releer_pedido_sin_cache( $order->get_id() );
+				if ( ! $actualizado instanceof WC_Order || ! $actualizado->has_status( $estado_retiro ) ) {
+					return $this->error_sin_cambio();
+				}
 
 				return new WP_REST_Response(
 					[
@@ -430,7 +436,10 @@ class Gestion_Conector_Pedidos {
 				}
 
 				$order->update_status( 'completed', 'Pedido marcado como entregado desde Gestión.' );
-				$actualizado = $this->releer_pedido_sin_cache( $order->get_id() ) ?? $order;
+				$actualizado = $this->releer_pedido_sin_cache( $order->get_id() );
+				if ( ! $actualizado instanceof WC_Order || ! $actualizado->has_status( 'completed' ) ) {
+					return $this->error_sin_cambio();
+				}
 
 				return new WP_REST_Response(
 					[
@@ -470,6 +479,10 @@ class Gestion_Conector_Pedidos {
 
 				if ( ! $this->es_transferencia( $order ) || ! $order->is_paid() ) {
 					return $this->error_conflicto( 'Solo se puede enviar boleta en pedidos por transferencia pagados.' );
+				}
+
+				if ( '' === $order->get_billing_email() ) {
+					return $this->error_conflicto( 'El pedido no tiene correo del cliente para enviar la boleta.' );
 				}
 
 				$hash_anterior = (string) $order->get_meta( self::META_BOLETA_HASH, true );
@@ -625,6 +638,9 @@ class Gestion_Conector_Pedidos {
 			$nombre = 'boleta.pdf';
 		} elseif ( ! str_ends_with( strtolower( $nombre ), '.pdf' ) ) {
 			$nombre .= '.pdf';
+		}
+		if ( strlen( $nombre ) > 100 ) {
+			$nombre = substr( $nombre, 0, 96 ) . '.pdf';
 		}
 
 		return [
@@ -1067,7 +1083,7 @@ class Gestion_Conector_Pedidos {
 		if ( $esta_pagado && ! $order->has_status( 'completed' ) ) {
 			$acciones[] = 'entregado';
 		}
-		if ( $es_transferencia && $esta_pagado ) {
+		if ( $es_transferencia && $esta_pagado && '' !== $order->get_billing_email() ) {
 			$acciones[] = 'boleta';
 		}
 
@@ -1181,6 +1197,19 @@ class Gestion_Conector_Pedidos {
 		}
 
 		return null;
+	}
+
+	/**
+	 * Error 500 cuando WooCommerce no dejó el pedido en el estado esperado.
+	 *
+	 * @return WP_Error
+	 */
+	private function error_sin_cambio(): WP_Error {
+		return new WP_Error(
+			'gestion_pedido_sin_cambio',
+			'La tienda no pudo actualizar el pedido. Revisa su estado e intenta nuevamente.',
+			[ 'status' => 500 ]
+		);
 	}
 
 	/**
