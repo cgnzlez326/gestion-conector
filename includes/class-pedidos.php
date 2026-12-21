@@ -19,7 +19,7 @@ class Gestion_Conector_Pedidos {
 	private const POR_PAGINA           = 20;
 	private const LOCK_TIMEOUT         = 5;
 	private const BOLETA_MAX_BYTES     = 5242880; // 5 MB.
-	private const ETAPAS_VALIDAS       = [ 'por_confirmar', 'por_preparar', 'en_camino', 'entregados' ];
+	private const ETAPAS_VALIDAS       = [ 'por_confirmar', 'por_preparar', 'por_retirar', 'entregados' ];
 	private const ESTADOS_EXCLUIDOS    = [ 'checkout-draft', 'trash', 'auto-draft' ];
 	private const META_SEGUIMIENTO     = '_gestion_seguimiento';
 	private const META_BOLETA_ENVIADA  = '_gestion_boleta_enviada_el';
@@ -145,7 +145,7 @@ class Gestion_Conector_Pedidos {
 		if ( ! in_array( $etapa, self::ETAPAS_VALIDAS, true ) ) {
 			return new WP_Error(
 				'gestion_etapa_invalida',
-				'El parámetro etapa es obligatorio y debe ser por_confirmar, por_preparar, en_camino o entregados.',
+				'El parámetro etapa es obligatorio y debe ser por_confirmar, por_preparar, por_retirar o entregados.',
 				[ 'status' => 400 ]
 			);
 		}
@@ -198,7 +198,7 @@ class Gestion_Conector_Pedidos {
 		}
 
 		$conteos = [];
-		foreach ( [ 'por_confirmar', 'por_preparar', 'en_camino' ] as $etapa_conteo ) {
+		foreach ( [ 'por_confirmar', 'por_preparar', 'por_retirar' ] as $etapa_conteo ) {
 			if ( $etapa_conteo === $etapa ) {
 				$conteos[ $etapa_conteo ] = $total;
 			} else {
@@ -345,30 +345,21 @@ class Gestion_Conector_Pedidos {
 	 * @return WP_REST_Response|WP_Error
 	 */
 	public function registrar_seguimiento( WP_REST_Request $request ): WP_REST_Response|WP_Error {
-		$datos = $request->get_json_params();
-		if ( ! is_array( $datos ) || array_is_list( $datos ) || ! isset( $datos['numero'] ) || ! is_string( $datos['numero'] ) ) {
-			return new WP_Error(
-				'gestion_seguimiento_invalido',
-				'Debes enviar un objeto JSON con el campo numero.',
-				[ 'status' => 400 ]
-			);
+		$numero = $this->extraer_numero_seguimiento( $request );
+		if ( is_wp_error( $numero ) ) {
+			return $numero;
 		}
 
-		$numero = trim( $datos['numero'] );
-		$largo  = function_exists( 'mb_strlen' ) ? mb_strlen( $numero, 'UTF-8' ) : strlen( $numero );
-		if ( $largo < 1 || $largo > 60 || 1 !== preg_match( '/^[\p{L}\p{N} .\-_\/]+$/u', $numero ) ) {
-			return new WP_Error(
-				'gestion_seguimiento_invalido',
-				'El número de seguimiento debe tener entre 1 y 60 caracteres válidos (letras, números, espacios, ., -, _ o /).',
-				[ 'status' => 400 ]
-			);
+		$boleta_validada = $this->extraer_boleta_opcional( $request );
+		if ( is_wp_error( $boleta_validada ) ) {
+			return $boleta_validada;
 		}
 
 		$order_id = (int) $request->get_param( 'id' );
 
 		return $this->ejecutar_con_bloqueo(
 			$order_id,
-			function ( WC_Order $order ) use ( $numero ): WP_REST_Response|WP_Error {
+			function ( WC_Order $order ) use ( $numero, $boleta_validada ): WP_REST_Response|WP_Error {
 				$flujo       = $this->obtener_flujo();
 				$entrega_raw = $this->resolver_entrega( $order );
 
@@ -376,8 +367,13 @@ class Gestion_Conector_Pedidos {
 					return $this->error_conflicto( 'El pedido no admite registrar seguimiento en su estado o modalidad actual.' );
 				}
 
+				$enviar_boleta = $this->resolver_boleta_en_despacho( $order, $boleta_validada );
+				if ( is_wp_error( $enviar_boleta ) ) {
+					return $enviar_boleta;
+				}
+
 				$seguimiento_actual = $entrega_raw['entrega']['seguimiento'];
-				if ( is_array( $seguimiento_actual ) && isset( $seguimiento_actual['numero'] ) && $seguimiento_actual['numero'] === $numero ) {
+				if ( ! $enviar_boleta && is_array( $seguimiento_actual ) && isset( $seguimiento_actual['numero'] ) && $seguimiento_actual['numero'] === $numero ) {
 					return new WP_REST_Response(
 						[
 							'repetido' => true,
@@ -385,6 +381,13 @@ class Gestion_Conector_Pedidos {
 						],
 						200
 					);
+				}
+
+				if ( $enviar_boleta ) {
+					$res_boleta = $this->procesar_envio_boleta( $order, $boleta_validada );
+					if ( is_wp_error( $res_boleta ) ) {
+						return $res_boleta;
+					}
 				}
 
 				$resultado = apply_filters( 'gestion_conector_registrar_seguimiento', null, $order, $numero );
@@ -422,11 +425,16 @@ class Gestion_Conector_Pedidos {
 	 * @return WP_REST_Response|WP_Error
 	 */
 	public function marcar_listo_retiro( WP_REST_Request $request ): WP_REST_Response|WP_Error {
+		$boleta_validada = $this->extraer_boleta_opcional( $request );
+		if ( is_wp_error( $boleta_validada ) ) {
+			return $boleta_validada;
+		}
+
 		$order_id = (int) $request->get_param( 'id' );
 
 		return $this->ejecutar_con_bloqueo(
 			$order_id,
-			function ( WC_Order $order ): WP_REST_Response|WP_Error {
+			function ( WC_Order $order ) use ( $boleta_validada ): WP_REST_Response|WP_Error {
 				$flujo         = $this->obtener_flujo();
 				$estado_retiro = $flujo['listo_retiro'];
 				$entrega_raw   = $this->resolver_entrega( $order );
@@ -435,7 +443,17 @@ class Gestion_Conector_Pedidos {
 					return $this->error_conflicto( 'Este pedido no admite la acción listo-retiro.' );
 				}
 
-				if ( $order->has_status( $estado_retiro ) ) {
+				$ya_listo = $order->has_status( $estado_retiro );
+				if ( ! $ya_listo && ! $order->has_status( 'processing' ) ) {
+					return $this->error_conflicto( 'Solo se puede marcar listo para retirar un pedido en preparación.' );
+				}
+
+				$enviar_boleta = $this->resolver_boleta_en_despacho( $order, $boleta_validada );
+				if ( is_wp_error( $enviar_boleta ) ) {
+					return $enviar_boleta;
+				}
+
+				if ( $ya_listo ) {
 					return new WP_REST_Response(
 						[
 							'repetido' => true,
@@ -445,8 +463,11 @@ class Gestion_Conector_Pedidos {
 					);
 				}
 
-				if ( ! $order->has_status( 'processing' ) ) {
-					return $this->error_conflicto( 'Solo se puede marcar listo para retirar un pedido en preparación.' );
+				if ( $enviar_boleta ) {
+					$res_boleta = $this->procesar_envio_boleta( $order, $boleta_validada );
+					if ( is_wp_error( $res_boleta ) ) {
+						return $res_boleta;
+					}
 				}
 
 				$order->update_status( $estado_retiro, 'Pedido marcado listo para retirar desde Gestión.' );
@@ -473,14 +494,35 @@ class Gestion_Conector_Pedidos {
 	 * @return WP_REST_Response|WP_Error
 	 */
 	public function marcar_entregado( WP_REST_Request $request ): WP_REST_Response|WP_Error {
+		$boleta_validada = $this->extraer_boleta_opcional( $request );
+		if ( is_wp_error( $boleta_validada ) ) {
+			return $boleta_validada;
+		}
+
 		$order_id = (int) $request->get_param( 'id' );
 
 		return $this->ejecutar_con_bloqueo(
 			$order_id,
-			function ( WC_Order $order ): WP_REST_Response|WP_Error {
-				$flujo = $this->obtener_flujo();
+			function ( WC_Order $order ) use ( $boleta_validada ): WP_REST_Response|WP_Error {
+				$flujo        = $this->obtener_flujo();
+				$entrega_raw  = $this->resolver_entrega( $order );
+				$ya_entregado = $order->has_status( 'completed' );
 
-				if ( $order->has_status( 'completed' ) ) {
+				if ( ! $ya_entregado ) {
+					if ( ! $order->is_paid() ) {
+						return $this->error_conflicto( 'No se puede marcar como entregado un pedido sin pago confirmado.' );
+					}
+					if ( $entrega_raw['admite_seguimiento'] && null === $entrega_raw['entrega']['seguimiento'] ) {
+						return $this->error_conflicto( 'Debes registrar el número de seguimiento antes de marcar el pedido como entregado.' );
+					}
+				}
+
+				$enviar_boleta = $this->resolver_boleta_en_despacho( $order, $boleta_validada );
+				if ( is_wp_error( $enviar_boleta ) ) {
+					return $enviar_boleta;
+				}
+
+				if ( $ya_entregado ) {
 					return new WP_REST_Response(
 						[
 							'repetido' => true,
@@ -490,8 +532,11 @@ class Gestion_Conector_Pedidos {
 					);
 				}
 
-				if ( ! $order->is_paid() ) {
-					return $this->error_conflicto( 'No se puede marcar como entregado un pedido sin pago confirmado.' );
+				if ( $enviar_boleta ) {
+					$res_boleta = $this->procesar_envio_boleta( $order, $boleta_validada );
+					if ( is_wp_error( $res_boleta ) ) {
+						return $res_boleta;
+					}
 				}
 
 				$order->update_status( 'completed', 'Pedido marcado como entregado desde Gestión.' );
@@ -526,14 +571,11 @@ class Gestion_Conector_Pedidos {
 			return $validacion;
 		}
 
-		$tmp_subido     = $validacion['tmp_name'];
-		$nombre_archivo = $validacion['nombre'];
-		$hash           = $validacion['hash'];
-		$order_id       = (int) $request->get_param( 'id' );
+		$order_id = (int) $request->get_param( 'id' );
 
 		return $this->ejecutar_con_bloqueo(
 			$order_id,
-			function ( WC_Order $order ) use ( $tmp_subido, $nombre_archivo, $hash ): WP_REST_Response|WP_Error {
+			function ( WC_Order $order ) use ( $validacion ): WP_REST_Response|WP_Error {
 				$flujo = $this->obtener_flujo();
 
 				if ( ! $this->es_transferencia( $order ) || ! $order->is_paid() ) {
@@ -544,8 +586,12 @@ class Gestion_Conector_Pedidos {
 					return $this->error_conflicto( 'El pedido no tiene correo del cliente para enviar la boleta.' );
 				}
 
+				if ( ! $this->tiene_boleta_enviada( $order ) ) {
+					return $this->error_conflicto( 'La boleta inicial se envía junto con la acción de despacho.' );
+				}
+
 				$hash_anterior = (string) $order->get_meta( self::META_BOLETA_HASH, true );
-				if ( '' !== $hash_anterior && hash_equals( $hash_anterior, $hash ) ) {
+				if ( '' !== $hash_anterior && hash_equals( $hash_anterior, $validacion['hash'] ) ) {
 					return new WP_REST_Response(
 						[
 							'repetido' => true,
@@ -555,47 +601,9 @@ class Gestion_Conector_Pedidos {
 					);
 				}
 
-				$dir_temp  = rtrim( sys_get_temp_dir(), '/\\' ) . DIRECTORY_SEPARATOR . 'gestion-boleta-' . wp_generate_uuid4();
-				$ruta_temp = $dir_temp . DIRECTORY_SEPARATOR . $nombre_archivo;
-
-				if ( ! wp_mkdir_p( $dir_temp ) || ! @copy( $tmp_subido, $ruta_temp ) ) {
-					$this->limpiar_temporal( $ruta_temp, $dir_temp );
-					return new WP_Error(
-						'gestion_error_temporal_boleta',
-						'No se pudo preparar el archivo temporal de la boleta.',
-						[ 'status' => 500 ]
-					);
-				}
-
-				try {
-					$mailer = WC()->mailer();
-					$emails = $mailer ? $mailer->get_emails() : [];
-					$correo = $emails['Gestion_Conector_Email_Boleta'] ?? null;
-
-					if ( ! $correo instanceof Gestion_Conector_Email_Boleta ) {
-						return new WP_Error(
-							'gestion_error_envio_boleta',
-							'El correo de boleta no está disponible en WooCommerce.',
-							[ 'status' => 502 ]
-						);
-					}
-
-					$enviado = $correo->enviar( $order, $ruta_temp );
-					if ( ! $enviado ) {
-						return new WP_Error(
-							'gestion_error_envio_boleta',
-							'No se pudo enviar el correo con la boleta adjunta.',
-							[ 'status' => 502 ]
-						);
-					}
-
-					$order->update_meta_data( self::META_BOLETA_ENVIADA, wp_date( DATE_ATOM ) );
-					$order->update_meta_data( self::META_BOLETA_ARCHIVO, $nombre_archivo );
-					$order->update_meta_data( self::META_BOLETA_HASH, $hash );
-					$order->save();
-					$order->add_order_note( sprintf( 'Boleta enviada al cliente desde Gestión (%s).', $nombre_archivo ) );
-				} finally {
-					$this->limpiar_temporal( $ruta_temp, $dir_temp );
+				$res_boleta = $this->procesar_envio_boleta( $order, $validacion );
+				if ( is_wp_error( $res_boleta ) ) {
+					return $res_boleta;
 				}
 
 				$actualizado = $this->releer_pedido_sin_cache( $order->get_id() ) ?? $order;
@@ -609,6 +617,184 @@ class Gestion_Conector_Pedidos {
 				);
 			}
 		);
+	}
+
+	/**
+	 * Extrae y valida el número de seguimiento desde JSON o multipart/form-data.
+	 *
+	 * @param WP_REST_Request $request Solicitud REST.
+	 * @return string|WP_Error
+	 */
+	private function extraer_numero_seguimiento( WP_REST_Request $request ): string|WP_Error {
+		$raw  = null;
+		$json = $request->get_json_params();
+		$body = $request->get_body_params();
+
+		if ( is_array( $json ) && ! array_is_list( $json ) && array_key_exists( 'numero', $json ) ) {
+			$raw = $json['numero'];
+		} elseif ( is_array( $body ) && array_key_exists( 'numero', $body ) ) {
+			$raw = $body['numero'];
+		}
+
+		if ( ! is_string( $raw ) ) {
+			return new WP_Error(
+				'gestion_seguimiento_invalido',
+				'Debes enviar el campo numero con el código de seguimiento.',
+				[ 'status' => 400 ]
+			);
+		}
+
+		$numero = trim( $raw );
+		$largo  = function_exists( 'mb_strlen' ) ? mb_strlen( $numero, 'UTF-8' ) : strlen( $numero );
+		if ( $largo < 1 || $largo > 60 || 1 !== preg_match( '/^[\p{L}\p{N} .\-_\/]+$/u', $numero ) ) {
+			return new WP_Error(
+				'gestion_seguimiento_invalido',
+				'El número de seguimiento debe tener entre 1 y 60 caracteres válidos (letras, números, espacios, ., -, _ o /).',
+				[ 'status' => 400 ]
+			);
+		}
+
+		return $numero;
+	}
+
+	/**
+	 * Extrae y valida una boleta opcional desde los archivos de la solicitud.
+	 *
+	 * @param WP_REST_Request $request Solicitud REST.
+	 * @return array{tmp_name: string, nombre: string, hash: string}|null|WP_Error
+	 */
+	private function extraer_boleta_opcional( WP_REST_Request $request ): array|null|WP_Error {
+		$archivos = $request->get_file_params();
+		$archivo  = $archivos['boleta'] ?? null;
+
+		if ( null === $archivo ) {
+			return null;
+		}
+
+		if ( is_array( $archivo ) && isset( $archivo['error'] ) && UPLOAD_ERR_NO_FILE === (int) $archivo['error'] ) {
+			return null;
+		}
+
+		return $this->validar_archivo_boleta( $archivo );
+	}
+
+	/**
+	 * Indica si el pedido ya tiene una boleta registrada.
+	 *
+	 * @param WC_Order $order Pedido.
+	 * @return bool
+	 */
+	private function tiene_boleta_enviada( WC_Order $order ): bool {
+		return '' !== trim( (string) $order->get_meta( self::META_BOLETA_ENVIADA, true ) );
+	}
+
+	/**
+	 * Indica si el siguiente paso de despacho exige adjuntar la boleta.
+	 *
+	 * @param WC_Order $order Pedido.
+	 * @return bool
+	 */
+	private function es_boleta_obligatoria( WC_Order $order ): bool {
+		return $this->es_transferencia( $order )
+			&& $order->is_paid()
+			&& $order->has_status( 'processing' )
+			&& ! $this->tiene_boleta_enviada( $order )
+			&& '' !== $order->get_billing_email();
+	}
+
+	/**
+	 * Verifica si la boleta recibida en una acción de despacho debe enviarse, omitirse o rechazarse.
+	 *
+	 * Devuelve true si debe enviarse la boleta, false si no corresponde enviarla (ya sea porque no
+	 * es obligatoria o porque coincide el hash con la ya registrada), o WP_Error (400) si falta
+	 * siendo obligatoria o si viene un PDF distinto cuando no corresponde.
+	 *
+	 * @param WC_Order                                                    $order           Pedido.
+	 * @param array{tmp_name: string, nombre: string, hash: string}|null $boleta_validada Boleta validada o null.
+	 * @return bool|WP_Error
+	 */
+	private function resolver_boleta_en_despacho( WC_Order $order, ?array $boleta_validada ): bool|WP_Error {
+		$obligatoria = $this->es_boleta_obligatoria( $order );
+
+		if ( $obligatoria ) {
+			if ( null === $boleta_validada ) {
+				return new WP_Error(
+					'gestion_boleta_requerida',
+					'Debes adjuntar la boleta en PDF para completar el despacho.',
+					[ 'status' => 400 ]
+				);
+			}
+			return true;
+		}
+
+		if ( null === $boleta_validada ) {
+			return false;
+		}
+
+		$hash_anterior = (string) $order->get_meta( self::META_BOLETA_HASH, true );
+		if ( '' !== $hash_anterior && hash_equals( $hash_anterior, $boleta_validada['hash'] ) ) {
+			return false;
+		}
+
+		return new WP_Error(
+			'gestion_boleta_no_corresponde',
+			'No corresponde adjuntar una boleta en esta acción.',
+			[ 'status' => 400 ]
+		);
+	}
+
+	/**
+	 * Envía el correo de boleta con el PDF adjunto, registra sus metadatos y limpia el temporal.
+	 *
+	 * @param WC_Order                                               $order      Pedido.
+	 * @param array{tmp_name: string, nombre: string, hash: string} $validacion Archivo PDF validado.
+	 * @return true|WP_Error
+	 */
+	private function procesar_envio_boleta( WC_Order $order, array $validacion ): true|WP_Error {
+		$dir_temp  = rtrim( sys_get_temp_dir(), '/\\' ) . DIRECTORY_SEPARATOR . 'gestion-boleta-' . wp_generate_uuid4();
+		$ruta_temp = $dir_temp . DIRECTORY_SEPARATOR . $validacion['nombre'];
+
+		if ( ! wp_mkdir_p( $dir_temp ) || ! @copy( $validacion['tmp_name'], $ruta_temp ) ) {
+			$this->limpiar_temporal( $ruta_temp, $dir_temp );
+			return new WP_Error(
+				'gestion_error_temporal_boleta',
+				'No se pudo preparar el archivo temporal de la boleta.',
+				[ 'status' => 500 ]
+			);
+		}
+
+		try {
+			$mailer = WC()->mailer();
+			$emails = $mailer ? $mailer->get_emails() : [];
+			$correo = $emails['Gestion_Conector_Email_Boleta'] ?? null;
+
+			if ( ! $correo instanceof Gestion_Conector_Email_Boleta ) {
+				return new WP_Error(
+					'gestion_error_envio_boleta',
+					'El correo de boleta no está disponible en WooCommerce.',
+					[ 'status' => 502 ]
+				);
+			}
+
+			$enviado = $correo->enviar( $order, $ruta_temp );
+			if ( ! $enviado ) {
+				return new WP_Error(
+					'gestion_error_envio_boleta',
+					'No se pudo enviar el correo con la boleta adjunta.',
+					[ 'status' => 502 ]
+				);
+			}
+
+			$order->update_meta_data( self::META_BOLETA_ENVIADA, wp_date( DATE_ATOM ) );
+			$order->update_meta_data( self::META_BOLETA_ARCHIVO, $validacion['nombre'] );
+			$order->update_meta_data( self::META_BOLETA_HASH, $validacion['hash'] );
+			$order->save();
+			$order->add_order_note( sprintf( 'Boleta enviada al cliente desde Gestión (%s).', $validacion['nombre'] ) );
+		} finally {
+			$this->limpiar_temporal( $ruta_temp, $dir_temp );
+		}
+
+		return true;
 	}
 
 	/**
@@ -861,8 +1047,8 @@ class Gestion_Conector_Pedidos {
 	/**
 	 * Cuenta los pedidos web de una etapa dada.
 	 *
-	 * @param string                                               $etapa Etapa del contrato.
-	 * @param array{en_camino: list<string>, listo_retiro: string} $flujo Flujo normalizado.
+	 * @param string                                                                      $etapa Etapa del contrato.
+	 * @param array{por_retirar: list<string>, despachado: list<string>, listo_retiro: string} $flujo Flujo normalizado.
 	 * @return int
 	 */
 	private function contar_pedidos_etapa( string $etapa, array $flujo ): int {
@@ -887,13 +1073,14 @@ class Gestion_Conector_Pedidos {
 	/**
 	 * Obtiene y normaliza la configuración de flujo aportada por la tienda.
 	 *
-	 * @return array{en_camino: list<string>, listo_retiro: string}
+	 * @return array{por_retirar: list<string>, despachado: list<string>, listo_retiro: string}
 	 */
 	private function obtener_flujo(): array {
 		$flujo = apply_filters(
 			'gestion_conector_flujo',
 			[
-				'en_camino'    => [],
+				'por_retirar'  => [],
+				'despachado'   => [],
 				'listo_retiro' => '',
 			]
 		);
@@ -902,13 +1089,25 @@ class Gestion_Conector_Pedidos {
 			$flujo = [];
 		}
 
-		$en_camino = [];
-		if ( isset( $flujo['en_camino'] ) && is_array( $flujo['en_camino'] ) ) {
-			foreach ( $flujo['en_camino'] as $estado ) {
+		$por_retirar = [];
+		if ( isset( $flujo['por_retirar'] ) && is_array( $flujo['por_retirar'] ) ) {
+			foreach ( $flujo['por_retirar'] as $estado ) {
 				if ( is_string( $estado ) ) {
 					$limpio = $this->normalizar_estado( $estado );
 					if ( '' !== $limpio ) {
-						$en_camino[] = $limpio;
+						$por_retirar[] = $limpio;
+					}
+				}
+			}
+		}
+
+		$despachado = [];
+		if ( isset( $flujo['despachado'] ) && is_array( $flujo['despachado'] ) ) {
+			foreach ( $flujo['despachado'] as $estado ) {
+				if ( is_string( $estado ) ) {
+					$limpio = $this->normalizar_estado( $estado );
+					if ( '' !== $limpio ) {
+						$despachado[] = $limpio;
 					}
 				}
 			}
@@ -919,7 +1118,8 @@ class Gestion_Conector_Pedidos {
 			: '';
 
 		return [
-			'en_camino'    => array_values( array_unique( $en_camino ) ),
+			'por_retirar'  => array_values( array_unique( $por_retirar ) ),
+			'despachado'   => array_values( array_unique( $despachado ) ),
 			'listo_retiro' => $listo_retiro,
 		];
 	}
@@ -927,16 +1127,16 @@ class Gestion_Conector_Pedidos {
 	/**
 	 * Devuelve los estados de WooCommerce (sin prefijo wc-) correspondientes a una etapa.
 	 *
-	 * @param string                                               $etapa Etapa del contrato.
-	 * @param array{en_camino: list<string>, listo_retiro: string} $flujo Flujo normalizado.
+	 * @param string                                                                           $etapa Etapa del contrato.
+	 * @param array{por_retirar: list<string>, despachado: list<string>, listo_retiro: string} $flujo Flujo normalizado.
 	 * @return list<string>
 	 */
 	private function estados_para_etapa( string $etapa, array $flujo ): array {
 		return match ( $etapa ) {
 			'por_confirmar' => [ 'on-hold' ],
 			'por_preparar'  => [ 'processing' ],
-			'en_camino'     => $flujo['en_camino'],
-			'entregados'    => [ 'completed' ],
+			'por_retirar'   => $flujo['por_retirar'],
+			'entregados'    => array_values( array_unique( array_merge( [ 'completed' ], $flujo['despachado'] ) ) ),
 			default         => [],
 		};
 	}
@@ -944,8 +1144,8 @@ class Gestion_Conector_Pedidos {
 	/**
 	 * Determina la etapa del contrato para un estado de WooCommerce, o null si no tiene etapa.
 	 *
-	 * @param string                                               $estado Estado sin prefijo wc-.
-	 * @param array{en_camino: list<string>, listo_retiro: string} $flujo  Flujo normalizado.
+	 * @param string                                                                           $estado Estado sin prefijo wc-.
+	 * @param array{por_retirar: list<string>, despachado: list<string>, listo_retiro: string} $flujo  Flujo normalizado.
 	 * @return string|null
 	 */
 	private function etapa_para_estado( string $estado, array $flujo ): ?string {
@@ -955,10 +1155,10 @@ class Gestion_Conector_Pedidos {
 		if ( 'processing' === $estado ) {
 			return 'por_preparar';
 		}
-		if ( in_array( $estado, $flujo['en_camino'], true ) ) {
-			return 'en_camino';
+		if ( in_array( $estado, $flujo['por_retirar'], true ) ) {
+			return 'por_retirar';
 		}
-		if ( 'completed' === $estado ) {
+		if ( 'completed' === $estado || in_array( $estado, $flujo['despachado'], true ) ) {
 			return 'entregados';
 		}
 		return null;
@@ -1105,8 +1305,8 @@ class Gestion_Conector_Pedidos {
 	/**
 	 * Serializa un pedido de WooCommerce según el contrato.
 	 *
-	 * @param WC_Order                                             $order Pedido.
-	 * @param array{en_camino: list<string>, listo_retiro: string} $flujo Flujo normalizado.
+	 * @param WC_Order                                                                         $order Pedido.
+	 * @param array{por_retirar: list<string>, despachado: list<string>, listo_retiro: string} $flujo Flujo normalizado.
 	 * @return array<string, mixed>
 	 */
 	private function serializar_pedido( WC_Order $order, array $flujo ): array {
@@ -1129,6 +1329,10 @@ class Gestion_Conector_Pedidos {
 		$entrega            = $entrega_resuelta['entrega'];
 		$admite_seguimiento = $entrega_resuelta['admite_seguimiento'];
 
+		$boleta_enviada     = trim( (string) $order->get_meta( self::META_BOLETA_ENVIADA, true ) );
+		$boleta_archivo     = $this->texto_plano( (string) $order->get_meta( self::META_BOLETA_ARCHIVO, true ) );
+		$boleta_obligatoria = $this->es_boleta_obligatoria( $order );
+
 		$acciones = [];
 		if ( $es_transferencia && $order->has_status( 'on-hold' ) ) {
 			$acciones[] = 'confirmar-pago';
@@ -1142,10 +1346,10 @@ class Gestion_Conector_Pedidos {
 		if ( 'retiro' === $entrega['tipo'] && $order->has_status( 'processing' ) && '' !== $flujo['listo_retiro'] ) {
 			$acciones[] = 'listo-retiro';
 		}
-		if ( $esta_pagado && ! $order->has_status( 'completed' ) ) {
+		if ( $esta_pagado && ! $order->has_status( 'completed' ) && ( ! $admite_seguimiento || null !== $entrega['seguimiento'] ) ) {
 			$acciones[] = 'entregado';
 		}
-		if ( $es_transferencia && $esta_pagado && '' !== $order->get_billing_email() ) {
+		if ( $es_transferencia && $esta_pagado && '' !== $order->get_billing_email() && '' !== $boleta_enviada ) {
 			$acciones[] = 'boleta';
 		}
 
@@ -1164,9 +1368,6 @@ class Gestion_Conector_Pedidos {
 				];
 			}
 		}
-
-		$boleta_enviada = trim( (string) $order->get_meta( self::META_BOLETA_ENVIADA, true ) );
-		$boleta_archivo = $this->texto_plano( (string) $order->get_meta( self::META_BOLETA_ARCHIVO, true ) );
 
 		$fecha = $order->get_date_created();
 
@@ -1193,6 +1394,7 @@ class Gestion_Conector_Pedidos {
 			'items'           => $items,
 			'boleta'          => [
 				'corresponde' => $es_transferencia,
+				'obligatoria' => $boleta_obligatoria,
 				'enviada_el'  => '' !== $boleta_enviada ? $boleta_enviada : null,
 				'archivo'     => '' !== $boleta_archivo ? $boleta_archivo : null,
 			],
