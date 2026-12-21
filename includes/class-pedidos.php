@@ -83,6 +83,16 @@ class Gestion_Conector_Pedidos {
 
 		register_rest_route(
 			$namespace,
+			'/pedidos/(?P<id>\d+)/cancelar',
+			[
+				'methods'             => WP_REST_Server::CREATABLE,
+				'callback'            => [ $this, 'cancelar_pedido' ],
+				'permission_callback' => $permiso,
+			]
+		);
+
+		register_rest_route(
+			$namespace,
 			'/pedidos/(?P<id>\d+)/seguimiento',
 			[
 				'methods'             => WP_REST_Server::CREATABLE,
@@ -267,6 +277,55 @@ class Gestion_Conector_Pedidos {
 					return $this->error_sin_cambio();
 				}
 				$actualizado->add_order_note( 'Pago por transferencia confirmado desde Gestión.' );
+
+				return new WP_REST_Response(
+					[
+						'repetido' => false,
+						'pedido'   => $this->serializar_pedido( $actualizado, $flujo ),
+					],
+					200
+				);
+			}
+		);
+	}
+
+	/**
+	 * POST /wp-json/gestion/v1/pedidos/{id}/cancelar
+	 *
+	 * @param WP_REST_Request $request Solicitud REST.
+	 * @return WP_REST_Response|WP_Error
+	 */
+	public function cancelar_pedido( WP_REST_Request $request ): WP_REST_Response|WP_Error {
+		$order_id = (int) $request->get_param( 'id' );
+
+		return $this->ejecutar_con_bloqueo(
+			$order_id,
+			function ( WC_Order $order ): WP_REST_Response|WP_Error {
+				$flujo = $this->obtener_flujo();
+
+				if ( ! $this->es_transferencia( $order ) ) {
+					return $this->error_conflicto( 'Solo se pueden cancelar pedidos por transferencia.' );
+				}
+
+				if ( $order->has_status( 'cancelled' ) ) {
+					return new WP_REST_Response(
+						[
+							'repetido' => true,
+							'pedido'   => $this->serializar_pedido( $order, $flujo ),
+						],
+						200
+					);
+				}
+
+				if ( $order->is_paid() || ! $order->has_status( 'on-hold' ) ) {
+					return $this->error_conflicto( 'Solo se puede cancelar un pedido por transferencia sin pagar en espera de confirmación.' );
+				}
+
+				$order->update_status( 'cancelled', 'Pedido cancelado desde Gestión.' );
+				$actualizado = $this->releer_pedido_sin_cache( $order->get_id() );
+				if ( ! $actualizado instanceof WC_Order || ! $actualizado->has_status( 'cancelled' ) ) {
+					return $this->error_sin_cambio();
+				}
 
 				return new WP_REST_Response(
 					[
@@ -1073,6 +1132,9 @@ class Gestion_Conector_Pedidos {
 		$acciones = [];
 		if ( $es_transferencia && $order->has_status( 'on-hold' ) ) {
 			$acciones[] = 'confirmar-pago';
+			if ( ! $esta_pagado ) {
+				$acciones[] = 'cancelar';
+			}
 		}
 		if ( $esta_pagado && ! $order->has_status( 'completed' ) && $admite_seguimiento ) {
 			$acciones[] = 'seguimiento';
