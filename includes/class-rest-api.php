@@ -16,7 +16,7 @@ if ( ! defined( 'ABSPATH' ) ) {
  */
 class Gestion_Conector_Rest_Api {
 
-	private const NAMESPACE       = 'gestion/v1';
+	public const NAMESPACE        = 'gestion/v1';
 	public const META_ID_VENTA    = '_gestion_id_venta';
 	private const METODOS_VALIDOS = [ 'efectivo', 'tarjeta' ];
 	private const LOCK_VENTAS     = 'gestion_ventas';

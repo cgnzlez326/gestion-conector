@@ -24,6 +24,7 @@ define( 'GESTION_CONECTOR_DIR', plugin_dir_path( __FILE__ ) );
 
 require_once GESTION_CONECTOR_DIR . 'includes/class-ajustes.php';
 require_once GESTION_CONECTOR_DIR . 'includes/class-rest-api.php';
+require_once GESTION_CONECTOR_DIR . 'includes/class-pedidos.php';
 
 /**
  * Declara compatibilidad con HPOS (Custom Order Tables) de WooCommerce.
@@ -61,8 +62,21 @@ add_action(
 
 		$ajustes  = new Gestion_Conector_Ajustes();
 		$rest_api = new Gestion_Conector_Rest_Api( $ajustes );
+		$pedidos  = new Gestion_Conector_Pedidos( $rest_api );
 
 		$ajustes->registrar();
 		$rest_api->registrar();
+		$pedidos->registrar();
+
+		add_filter(
+			'woocommerce_email_classes',
+			static function ( array $emails ): array {
+				if ( ! class_exists( 'Gestion_Conector_Email_Boleta', false ) ) {
+					require_once GESTION_CONECTOR_DIR . 'includes/class-email-boleta.php';
+				}
+				$emails['Gestion_Conector_Email_Boleta'] = new Gestion_Conector_Email_Boleta();
+				return $emails;
+			}
+		);
 	}
 );
