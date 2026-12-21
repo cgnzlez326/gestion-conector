@@ -16,10 +16,18 @@ if ( ! defined( 'ABSPATH' ) ) {
  */
 class Gestion_Conector_Ajustes {
 
-	public const OPCION     = 'gestion_conector_ajustes';
-	private const SLUG_MENU = 'gestion-conector';
-	private const NONCE_ACCION = 'gestion_conector_guardar_ajustes';
-	private const NONCE_CAMPO  = 'gestion_conector_nonce';
+	public const OPCION                = 'gestion_conector_ajustes';
+	public const BOLETA_NO_USA         = 'no_usa';
+	public const BOLETA_TRANSFERENCIAS = 'transferencias';
+	public const BOLETA_TODOS          = 'todos';
+	public const BOLETA_VALORES        = [
+		self::BOLETA_NO_USA,
+		self::BOLETA_TRANSFERENCIAS,
+		self::BOLETA_TODOS,
+	];
+	private const SLUG_MENU            = 'gestion-conector';
+	private const NONCE_ACCION         = 'gestion_conector_guardar_ajustes';
+	private const NONCE_CAMPO          = 'gestion_conector_nonce';
 
 	/**
 	 * Registra los hooks de administración.
@@ -45,35 +53,55 @@ class Gestion_Conector_Ajustes {
 	/**
 	 * Obtiene la configuración guardada normalizada.
 	 *
-	 * @return array{categorias: array<int, array{habilitada: bool, atributos: array<string, array{activo: bool, obligatorio: bool}>}>}
+	 * @return array{boleta: string, categorias: array<int, array{habilitada: bool, atributos: array<string, array{activo: bool, obligatorio: bool}>}>}
 	 */
 	public function obtener_configuracion(): array {
 		$guardada = get_option( self::OPCION, [] );
 		if ( ! is_array( $guardada ) ) {
-			return [ 'categorias' => [] ];
+			return [
+				'boleta'     => self::BOLETA_NO_USA,
+				'categorias' => [],
+			];
 		}
 
+		$boleta     = $this->normalizar_boleta( $guardada['boleta'] ?? null );
 		$categorias = $guardada['categorias'] ?? [];
 		if ( ! is_array( $categorias ) ) {
 			$categorias = [];
 		}
 
-		return [ 'categorias' => $categorias ];
+		return [
+			'boleta'     => $boleta,
+			'categorias' => $categorias,
+		];
+	}
+
+	/**
+	 * Devuelve el ajuste vigente de boleta normalizado.
+	 *
+	 * @return string
+	 */
+	public function obtener_ajuste_boleta(): string {
+		return $this->obtener_configuracion()['boleta'];
 	}
 
 	/**
 	 * Sanitiza la configuración recibida desde el formulario.
 	 *
 	 * @param array<string, mixed> $entrada Datos crudos del POST.
-	 * @return array{categorias: array<int, array{habilitada: bool, atributos: array<string, array{activo: bool, obligatorio: bool}>}>}
+	 * @return array{boleta: string, categorias: array<int, array{habilitada: bool, atributos: array<string, array{activo: bool, obligatorio: bool}>}>}
 	 */
 	public function sanitizar_configuracion( array $entrada ): array {
+		$boleta            = $this->normalizar_boleta( $entrada['boleta'] ?? null );
 		$atributos_validos = $this->obtener_claves_atributos_globales();
 		$categorias_salida = [];
 
 		$categorias_entrada = $entrada['categorias'] ?? [];
 		if ( ! is_array( $categorias_entrada ) ) {
-			return [ 'categorias' => [] ];
+			return [
+				'boleta'     => $boleta,
+				'categorias' => [],
+			];
 		}
 
 		foreach ( $categorias_entrada as $cat_id => $datos_cat ) {
@@ -113,7 +141,24 @@ class Gestion_Conector_Ajustes {
 			}
 		}
 
-		return [ 'categorias' => $categorias_salida ];
+		return [
+			'boleta'     => $boleta,
+			'categorias' => $categorias_salida,
+		];
+	}
+
+	/**
+	 * Normaliza el valor del ajuste de boleta contra la lista cerrada permitida.
+	 *
+	 * @param mixed $valor Valor recibido o guardado.
+	 * @return string
+	 */
+	private function normalizar_boleta( mixed $valor ): string {
+		if ( is_string( $valor ) && in_array( $valor, self::BOLETA_VALORES, true ) ) {
+			return $valor;
+		}
+
+		return self::BOLETA_NO_USA;
 	}
 
 	/**
@@ -139,6 +184,12 @@ class Gestion_Conector_Ajustes {
 		}
 
 		$configuracion = $this->obtener_configuracion();
+		$boleta_actual = $configuracion['boleta'];
+		$opciones_boleta = [
+			self::BOLETA_NO_USA         => 'No se usa',
+			self::BOLETA_TRANSFERENCIAS => 'Solo transferencias',
+			self::BOLETA_TODOS          => 'Todos los pedidos',
+		];
 		$categorias    = get_terms(
 			[
 				'taxonomy'   => 'product_cat',
@@ -155,7 +206,7 @@ class Gestion_Conector_Ajustes {
 		?>
 		<div class="wrap">
 			<h1>Gestión – Conector</h1>
-			<p>Elige qué categorías de producto aparecen en el manifiesto de la app de gestión y qué atributos globales usa cada una.</p>
+			<p>Configura el uso de boleta en los pedidos y elige qué categorías de producto aparecen en el manifiesto de la app de gestión.</p>
 
 			<?php if ( $guardado ) : ?>
 				<div class="notice notice-success is-dismissible">
@@ -165,6 +216,29 @@ class Gestion_Conector_Ajustes {
 
 			<form method="post" action="">
 				<?php wp_nonce_field( self::NONCE_ACCION, self::NONCE_CAMPO ); ?>
+
+				<h2>Pedidos</h2>
+				<table class="form-table" role="presentation">
+					<tbody>
+						<tr>
+							<th scope="row">
+								<label for="gestion-conector-boleta">Envío de boleta desde la app</label>
+							</th>
+							<td>
+								<select id="gestion-conector-boleta" name="gestion_conector[boleta]">
+									<?php foreach ( $opciones_boleta as $valor => $etiqueta ) : ?>
+										<option value="<?php echo esc_attr( $valor ); ?>" <?php selected( $boleta_actual, $valor ); ?>>
+											<?php echo esc_html( $etiqueta ); ?>
+										</option>
+									<?php endforeach; ?>
+								</select>
+								<p class="description">Define en qué pedidos web se solicita adjuntar la boleta en PDF al despachar.</p>
+							</td>
+						</tr>
+					</tbody>
+				</table>
+
+				<h2>Categorías y atributos</h2>
 
 				<?php if ( empty( $categorias ) ) : ?>
 					<p>No hay categorías de producto creadas todavía.</p>

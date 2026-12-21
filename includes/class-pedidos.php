@@ -27,14 +27,17 @@ class Gestion_Conector_Pedidos {
 	private const META_BOLETA_HASH     = '_gestion_boleta_hash';
 
 	private Gestion_Conector_Rest_Api $rest_api;
+	private Gestion_Conector_Ajustes $ajustes;
 
 	/**
 	 * Constructor.
 	 *
-	 * @param Gestion_Conector_Rest_Api $rest_api Instancia principal REST para reutilizar permisos y namespace.
+	 * @param Gestion_Conector_Rest_Api     $rest_api Instancia principal REST para reutilizar permisos y namespace.
+	 * @param Gestion_Conector_Ajustes|null $ajustes  Instancia de ajustes del plugin.
 	 */
-	public function __construct( Gestion_Conector_Rest_Api $rest_api ) {
+	public function __construct( Gestion_Conector_Rest_Api $rest_api, ?Gestion_Conector_Ajustes $ajustes = null ) {
 		$this->rest_api = $rest_api;
+		$this->ajustes  = $ajustes ?? new Gestion_Conector_Ajustes();
 	}
 
 	/**
@@ -360,10 +363,12 @@ class Gestion_Conector_Pedidos {
 		return $this->ejecutar_con_bloqueo(
 			$order_id,
 			function ( WC_Order $order ) use ( $numero, $boleta_validada ): WP_REST_Response|WP_Error {
-				$flujo       = $this->obtener_flujo();
-				$entrega_raw = $this->resolver_entrega( $order );
+				$flujo              = $this->obtener_flujo();
+				$entrega_raw        = $this->resolver_entrega( $order );
+				$seguimiento_actual = $entrega_raw['entrega']['seguimiento'];
+				$esta_completado    = $order->has_status( 'completed' );
 
-				if ( ! $order->is_paid() || $order->has_status( 'completed' ) || ! $entrega_raw['admite_seguimiento'] ) {
+				if ( ! $order->is_paid() || ! $entrega_raw['admite_seguimiento'] || ( $esta_completado && null === $seguimiento_actual ) ) {
 					return $this->error_conflicto( 'El pedido no admite registrar seguimiento en su estado o modalidad actual.' );
 				}
 
@@ -372,8 +377,12 @@ class Gestion_Conector_Pedidos {
 					return $enviar_boleta;
 				}
 
-				$seguimiento_actual = $entrega_raw['entrega']['seguimiento'];
-				if ( ! $enviar_boleta && is_array( $seguimiento_actual ) && isset( $seguimiento_actual['numero'] ) && $seguimiento_actual['numero'] === $numero ) {
+				$era_processing          = $order->has_status( 'processing' );
+				$meta_seguimiento_actual = trim( (string) $order->get_meta( self::META_SEGUIMIENTO, true ) );
+				$reintento_cambio_estado = $era_processing && '' !== $meta_seguimiento_actual && $meta_seguimiento_actual === $numero;
+				$mismo_numero            = is_array( $seguimiento_actual ) && isset( $seguimiento_actual['numero'] ) && $seguimiento_actual['numero'] === $numero;
+
+				if ( ! $enviar_boleta && $mismo_numero && ! $reintento_cambio_estado ) {
 					return new WP_REST_Response(
 						[
 							'repetido' => true,
@@ -390,22 +399,41 @@ class Gestion_Conector_Pedidos {
 					}
 				}
 
-				$resultado = apply_filters( 'gestion_conector_registrar_seguimiento', null, $order, $numero );
-				if ( is_wp_error( $resultado ) ) {
-					return $resultado;
-				}
-
-				if ( null === $resultado ) {
-					$order->update_meta_data( self::META_SEGUIMIENTO, $numero );
-					$order->save();
-					/* translators: %s: número de seguimiento. */
-					$order->add_order_note( sprintf( __( 'Número de seguimiento: %s', 'gestion-conector' ), $numero ), 1 );
-					$order->add_order_note( sprintf( 'Seguimiento registrado desde Gestión: %s.', $numero ) );
+				if ( $reintento_cambio_estado ) {
+					$estado_destino = ! empty( $flujo['despachado'] ) ? $flujo['despachado'][0] : 'completed';
+					$order->update_status( $estado_destino, 'Pedido despachado desde Gestión.' );
+					$actualizado = $this->releer_pedido_sin_cache( $order->get_id() );
+					if ( ! $actualizado instanceof WC_Order || ! $actualizado->has_status( $estado_destino ) ) {
+						return $this->error_sin_cambio();
+					}
 				} else {
-					$order->add_order_note( sprintf( 'Seguimiento registrado desde Gestión: %s.', $numero ) );
-				}
+					$resultado = apply_filters( 'gestion_conector_registrar_seguimiento', null, $order, $numero );
+					if ( is_wp_error( $resultado ) ) {
+						return $resultado;
+					}
 
-				$actualizado = $this->releer_pedido_sin_cache( $order->get_id() ) ?? $order;
+					if ( null === $resultado ) {
+						$order->update_meta_data( self::META_SEGUIMIENTO, $numero );
+						$order->save();
+						/* translators: %s: número de seguimiento. */
+						$order->add_order_note( sprintf( __( 'Número de seguimiento: %s', 'gestion-conector' ), $numero ), 1 );
+						$order->add_order_note( sprintf( 'Seguimiento registrado desde Gestión: %s.', $numero ) );
+
+						if ( $era_processing ) {
+							$estado_destino = ! empty( $flujo['despachado'] ) ? $flujo['despachado'][0] : 'completed';
+							$order->update_status( $estado_destino, 'Pedido despachado desde Gestión.' );
+							$actualizado = $this->releer_pedido_sin_cache( $order->get_id() );
+							if ( ! $actualizado instanceof WC_Order || ! $actualizado->has_status( $estado_destino ) ) {
+								return $this->error_sin_cambio();
+							}
+						} else {
+							$actualizado = $this->releer_pedido_sin_cache( $order->get_id() ) ?? $order;
+						}
+					} else {
+						$order->add_order_note( sprintf( 'Seguimiento registrado desde Gestión: %s.', $numero ) );
+						$actualizado = $this->releer_pedido_sin_cache( $order->get_id() ) ?? $order;
+					}
+				}
 
 				return new WP_REST_Response(
 					[
@@ -578,8 +606,8 @@ class Gestion_Conector_Pedidos {
 			function ( WC_Order $order ) use ( $validacion ): WP_REST_Response|WP_Error {
 				$flujo = $this->obtener_flujo();
 
-				if ( ! $this->es_transferencia( $order ) || ! $order->is_paid() ) {
-					return $this->error_conflicto( 'Solo se puede enviar boleta en pedidos por transferencia pagados.' );
+				if ( ! $this->corresponde_boleta( $order ) || ! $order->is_paid() ) {
+					return $this->error_conflicto( 'No corresponde enviar boleta para este pedido.' );
 				}
 
 				if ( '' === $order->get_billing_email() ) {
@@ -689,13 +717,29 @@ class Gestion_Conector_Pedidos {
 	}
 
 	/**
+	 * Indica si al pedido le corresponde envío de boleta según el ajuste vigente de la tienda.
+	 *
+	 * @param WC_Order $order Pedido.
+	 * @return bool
+	 */
+	private function corresponde_boleta( WC_Order $order ): bool {
+		$ajuste = $this->ajustes->obtener_ajuste_boleta();
+
+		return match ( $ajuste ) {
+			Gestion_Conector_Ajustes::BOLETA_TODOS          => true,
+			Gestion_Conector_Ajustes::BOLETA_TRANSFERENCIAS => $this->es_transferencia( $order ),
+			default                                         => false,
+		};
+	}
+
+	/**
 	 * Indica si el siguiente paso de despacho exige adjuntar la boleta.
 	 *
 	 * @param WC_Order $order Pedido.
 	 * @return bool
 	 */
 	private function es_boleta_obligatoria( WC_Order $order ): bool {
-		return $this->es_transferencia( $order )
+		return $this->corresponde_boleta( $order )
 			&& $order->is_paid()
 			&& $order->has_status( 'processing' )
 			&& ! $this->tiene_boleta_enviada( $order )
@@ -1329,6 +1373,7 @@ class Gestion_Conector_Pedidos {
 		$entrega            = $entrega_resuelta['entrega'];
 		$admite_seguimiento = $entrega_resuelta['admite_seguimiento'];
 
+		$corresponde_boleta = $this->corresponde_boleta( $order );
 		$boleta_enviada     = trim( (string) $order->get_meta( self::META_BOLETA_ENVIADA, true ) );
 		$boleta_archivo     = $this->texto_plano( (string) $order->get_meta( self::META_BOLETA_ARCHIVO, true ) );
 		$boleta_obligatoria = $this->es_boleta_obligatoria( $order );
@@ -1340,7 +1385,7 @@ class Gestion_Conector_Pedidos {
 				$acciones[] = 'cancelar';
 			}
 		}
-		if ( $esta_pagado && ! $order->has_status( 'completed' ) && $admite_seguimiento ) {
+		if ( $esta_pagado && $admite_seguimiento && ( ! $order->has_status( 'completed' ) || null !== $entrega['seguimiento'] ) ) {
 			$acciones[] = 'seguimiento';
 		}
 		if ( 'retiro' === $entrega['tipo'] && $order->has_status( 'processing' ) && '' !== $flujo['listo_retiro'] ) {
@@ -1349,7 +1394,7 @@ class Gestion_Conector_Pedidos {
 		if ( $esta_pagado && ! $order->has_status( 'completed' ) && ( ! $admite_seguimiento || null !== $entrega['seguimiento'] ) ) {
 			$acciones[] = 'entregado';
 		}
-		if ( $es_transferencia && $esta_pagado && '' !== $order->get_billing_email() && '' !== $boleta_enviada ) {
+		if ( $corresponde_boleta && $esta_pagado && '' !== $order->get_billing_email() && '' !== $boleta_enviada ) {
 			$acciones[] = 'boleta';
 		}
 
@@ -1393,7 +1438,7 @@ class Gestion_Conector_Pedidos {
 			],
 			'items'           => $items,
 			'boleta'          => [
-				'corresponde' => $es_transferencia,
+				'corresponde' => $corresponde_boleta,
 				'obligatoria' => $boleta_obligatoria,
 				'enviada_el'  => '' !== $boleta_enviada ? $boleta_enviada : null,
 				'archivo'     => '' !== $boleta_archivo ? $boleta_archivo : null,

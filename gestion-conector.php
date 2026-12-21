@@ -62,7 +62,7 @@ add_action(
 
 		$ajustes  = new Gestion_Conector_Ajustes();
 		$rest_api = new Gestion_Conector_Rest_Api( $ajustes );
-		$pedidos  = new Gestion_Conector_Pedidos( $rest_api );
+		$pedidos  = new Gestion_Conector_Pedidos( $rest_api, $ajustes );
 
 		$ajustes->registrar();
 		$rest_api->registrar();
