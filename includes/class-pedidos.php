@@ -413,9 +413,8 @@ class Gestion_Conector_Pedidos {
 				}
 
 				$era_processing          = $order->has_status( 'processing' );
-				$meta_seguimiento_actual = trim( (string) $order->get_meta( self::META_SEGUIMIENTO, true ) );
-				$reintento_cambio_estado = $era_processing && '' !== $meta_seguimiento_actual && $meta_seguimiento_actual === $numero;
 				$mismo_numero            = is_array( $seguimiento_actual ) && isset( $seguimiento_actual['numero'] ) && $seguimiento_actual['numero'] === $numero;
+				$reintento_cambio_estado = $era_processing && $mismo_numero;
 
 				if ( ! $enviar_boleta && $mismo_numero && ! $reintento_cambio_estado ) {
 					return new WP_REST_Response(
@@ -427,7 +426,7 @@ class Gestion_Conector_Pedidos {
 					);
 				}
 
-				$despacho = $this->ejecutar_despacho_con_boleta(
+				$despacho = $this->ejecutar_despacho(
 					$order,
 					$boleta_validada,
 					$enviar_boleta,
@@ -526,7 +525,7 @@ class Gestion_Conector_Pedidos {
 					);
 				}
 
-				$despacho = $this->ejecutar_despacho_con_boleta(
+				$despacho = $this->ejecutar_despacho(
 					$order,
 					$boleta_validada,
 					$enviar_boleta,
@@ -594,7 +593,7 @@ class Gestion_Conector_Pedidos {
 					);
 				}
 
-				$despacho = $this->ejecutar_despacho_con_boleta(
+				$despacho = $this->ejecutar_despacho(
 					$order,
 					$boleta_validada,
 					$enviar_boleta,
@@ -819,6 +818,44 @@ class Gestion_Conector_Pedidos {
 			'No corresponde adjuntar una boleta en esta acción.',
 			[ 'status' => 400 ]
 		);
+	}
+
+	/**
+	 * Ejecuta el despacho y avisa si el correo al cliente falló, lleve o no boleta.
+	 *
+	 * @param WC_Order                                                    $order           Pedido.
+	 * @param array{tmp_name: string, nombre: string, hash: string}|null $boleta_validada Boleta validada o null.
+	 * @param bool                                                        $enviar_boleta   Si corresponde adjuntar la boleta.
+	 * @param callable(): (WC_Order|WP_Error)                             $transicion      Transición del pedido.
+	 * @return array{order: WC_Order, aviso: string|null}|WP_Error
+	 */
+	private function ejecutar_despacho( WC_Order $order, ?array $boleta_validada, bool $enviar_boleta, callable $transicion ): array|WP_Error {
+		$order_id       = $order->get_id();
+		$correo_fallido = false;
+
+		$listener = static function ( mixed $enviado, mixed $email_id, mixed $email = null ) use ( $order_id, &$correo_fallido ): void {
+			if ( 'gestion_conector_boleta' === (string) $email_id || ! $email instanceof WC_Email || ! $email->is_customer_email() ) {
+				return;
+			}
+			if ( $email->object instanceof WC_Order && (int) $email->object->get_id() === $order_id ) {
+				$correo_fallido = ! $enviado;
+			}
+		};
+
+		add_action( 'woocommerce_email_sent', $listener, 10, 3 );
+		try {
+			$despacho = $this->ejecutar_despacho_con_boleta( $order, $boleta_validada, $enviar_boleta, $transicion );
+		} finally {
+			remove_action( 'woocommerce_email_sent', $listener, 10 );
+		}
+
+		if ( $correo_fallido && ! is_wp_error( $despacho ) ) {
+			$boleta_pendiente  = null !== $despacho['aviso'];
+			$despacho['aviso'] = 'El cambio se guardó, pero no salió el correo al cliente. Avísale por otro medio.'
+				. ( $boleta_pendiente ? ' La boleta quedó pendiente: envíala desde el detalle del pedido.' : '' );
+		}
+
+		return $despacho;
 	}
 
 	/**

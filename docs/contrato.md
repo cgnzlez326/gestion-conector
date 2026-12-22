@@ -139,7 +139,7 @@ Objeto **Pedido**. 404 si no existe, si es una venta en local, un reembolso o un
 | `boleta` | `multipart/form-data`, campo `boleta` | Pedido pagado al que le corresponde boleta y con correo del cliente, si ya tiene una boleta enviada o si ya está cerrado (`etapa = entregados`) | Envía la boleta pendiente o reemplaza la anterior con el nuevo PDF al cliente |
 
 - En `acciones` los nombres son los mismos de la tabla.
-- Respuesta **200** con `{ "repetido": false, "pedido": { ... } }`, más un campo opcional `"aviso"` (texto breve en español) si la acción cerró el pedido pero la boleta no pudo enviarse y quedó pendiente.
+- Respuesta **200** con `{ "repetido": false, "pedido": { ... } }`, más un campo opcional `"aviso"` (texto breve en español) si la acción se guardó pero falló el correo al cliente o la boleta quedó pendiente.
 - **Repetición segura:** si el pedido ya está en el resultado pedido (mismo número, ya pagado, ya listo, ya entregado, ya cancelado) responde 200 con `"repetido": true`, sin cambiar nada ni reenviar correos.
 - **409** si la acción no corresponde al estado actual. **404** pedido inexistente. **400** datos inválidos. **503** si otra acción tiene bloqueado el pedido. **502** si falla `POST /pedidos/{id}/boleta` al enviar el correo. **500** si WooCommerce no dejó el pedido en el estado esperado: el conector lo comprueba releyendo el pedido antes de responder éxito.
 - Cada acción toma un bloqueo por pedido y vuelve a leer el pedido desde la base después de obtenerlo.
