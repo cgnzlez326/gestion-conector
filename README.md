@@ -7,7 +7,7 @@ Plugin neutro de WordPress que conecta una tienda WooCommerce con la app de gest
 - WordPress 6.5+
 - WooCommerce activo (compatible con HPOS y almacenamiento clásico)
 - PHP 8.2+
-- Usuario con capacidad `manage_woocommerce` autenticado con contraseña de aplicación (HTTP Basic)
+- Usuario dedicado con rol gestor de la tienda (`shop_manager`, capacidad `manage_woocommerce` sin `manage_options`), autenticado con contraseña de aplicación (HTTP Basic). No se recomienda usar un administrador para la integración.
 
 ## Instalación y configuración
 
@@ -34,9 +34,28 @@ Plugin neutro de WordPress que conecta una tienda WooCommerce con la app de gest
 
 Todas las acciones de pedidos adquieren un bloqueo MySQL por pedido (`GET_LOCK`), releen el pedido desde la base sin caché, son idempotentes (`repetido: true`) y dejan una nota interna en el pedido.
 
+## Alcance de la contraseña de aplicación
+
+Cuando una petición REST se autentica mediante contraseña de aplicación de WordPress (`rest_get_authenticated_app_password()`) con un usuario que tiene `manage_woocommerce` pero no `manage_options` (por ejemplo, `shop_manager`), el conector aplica una lista cerrada de método y ruta y rechaza el resto con `403` (`gestion_ruta_no_permitida`). Las sesiones normales del navegador por cookie y los usuarios administradores no se ven afectados.
+
+Rutas permitidas por defecto:
+
+- Todas las rutas `GET` y `POST` bajo `/wp-json/gestion/v1/...`.
+- `GET /wp-json/wc/v3/products`
+- `GET /wp-json/wc/v3/products/categories`
+- `GET /wp-json/wc/v3/products/{id}`
+- `GET /wp-json/wc/v3/products/{id}/variations`
+- `GET /wp-json/wc/v3/products/{id}/variations/{vid}`
+- `PUT /wp-json/wc/v3/products/{id}` (solo con las claves `stock_quantity` y `manage_stock` en el cuerpo)
+- `PUT /wp-json/wc/v3/products/{id}/variations/{vid}` (solo con la clave `stock_quantity` en el cuerpo)
+
+Se bloquean además lotes (`/batch/v1`, `/wc/v3/products/batch`), reescrituras de método (`_method`, `X-HTTP-Method-Override`), `OPTIONS`, `HEAD`, rutas con mayúsculas o barras finales inesperadas y cualquier clave adicional en la cadena de consulta o en el cuerpo.
+
 ## Filtros de extensión para tiendas
 
-El conector funciona completo en un WooCommerce estándar sin escribir código por tienda. Si una tienda necesita estados o couriers propios, puede extenderlo desde su propio plugin mediante:
+El conector funciona completo en un WooCommerce estándar sin escribir código por tienda. Si una tienda necesita estados, couriers o rutas REST adicionales, puede extenderlo desde su propio plugin mediante:
+
+- `gestion_conector_ruta_permitida( bool $permitida, WP_REST_Request $request, WP_User $usuario )`: permite que una tienda amplíe la lista cerrada de solicitudes REST permitidas para la contraseña de aplicación de un usuario gestor.
 
 - `gestion_conector_flujo( array $flujo )`: aporta estados adicionales para `por_retirar` y `despachado` (que se suman a `entregados`), y el estado de `listo_retiro`.
 - `gestion_conector_entrega( array $entrega, WC_Order $order )`: personaliza tipo, etiqueta, destino, courier, seguimiento y la clave interna `admite_seguimiento`.

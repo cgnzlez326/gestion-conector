@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Gestión – Conector
  * Description: Expone la configuración de la tienda y registra ventas en local como pedidos de WooCommerce para la app de gestión.
- * Version: 0.1.1
+ * Version: 0.1.2
  * Author: Gestión
  * Requires at least: 6.5
  * Requires PHP: 8.2
@@ -18,11 +18,12 @@ if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
 
-define( 'GESTION_CONECTOR_VERSION', '0.1.1' );
+define( 'GESTION_CONECTOR_VERSION', '0.1.2' );
 define( 'GESTION_CONECTOR_FILE', __FILE__ );
 define( 'GESTION_CONECTOR_DIR', plugin_dir_path( __FILE__ ) );
 
 require_once GESTION_CONECTOR_DIR . 'includes/class-ajustes.php';
+require_once GESTION_CONECTOR_DIR . 'includes/class-alcance-rest.php';
 require_once GESTION_CONECTOR_DIR . 'includes/class-rest-api.php';
 require_once GESTION_CONECTOR_DIR . 'includes/class-pedidos.php';
 
@@ -60,11 +61,13 @@ add_action(
 			return;
 		}
 
-		$ajustes  = new Gestion_Conector_Ajustes();
-		$rest_api = new Gestion_Conector_Rest_Api( $ajustes );
-		$pedidos  = new Gestion_Conector_Pedidos( $rest_api, $ajustes );
+		$ajustes      = new Gestion_Conector_Ajustes();
+		$alcance_rest = new Gestion_Conector_Alcance_Rest();
+		$rest_api     = new Gestion_Conector_Rest_Api( $ajustes );
+		$pedidos      = new Gestion_Conector_Pedidos( $rest_api, $ajustes );
 
 		$ajustes->registrar();
+		$alcance_rest->registrar();
 		$rest_api->registrar();
 		$pedidos->registrar();
 

@@ -4,8 +4,9 @@ Prototipo. Cubre las fases 2 (conector y manifiesto) y 3 (stock y venta en local
 
 ## Autenticación
 
-- La app usa una **contraseña de aplicación** de WordPress (núcleo) de un usuario dedicado con rol `shop_manager`, por HTTP Basic.
-- La misma credencial sirve para la API estándar de WooCommerce (`/wp-json/wc/v3/...`) y para los endpoints del conector.
+- La app usa una **contraseña de aplicación** de WordPress (núcleo) de un usuario dedicado con rol `shop_manager` (`manage_woocommerce` sin `manage_options`), por HTTP Basic. No se recomienda usar una cuenta administradora.
+- Para esa credencial, el conector limita el acceso REST a `/wp-json/gestion/v1/...` y a las rutas exactas de `/wp-json/wc/v3/...` listadas abajo; cualquier otra ruta, método o campo no autorizado responde **403** con código `gestion_ruta_no_permitida`.
+- Las sesiones por cookie (navegador / wp-admin) y los usuarios con `manage_options` conservan su acceso habitual.
 - Las credenciales nunca se versionan.
 
 ## Endpoints del conector (`/wp-json/gestion/v1`)
@@ -178,6 +179,7 @@ El conector no conoce couriers ni estados propios de ninguna tienda. La tienda l
 - Filtro `gestion_conector_flujo( array $flujo )`. Por defecto `[ 'por_retirar' => [], 'despachado' => [], 'listo_retiro' => '' ]`. `por_retirar` y `despachado` son listas de estados (sin `wc-`): la primera forma esa etapa y la segunda se suma a `entregados`. `listo_retiro` es el estado que usa esa acción.
 - Filtro `gestion_conector_entrega( array $entrega, WC_Order $order )`. Recibe y devuelve el objeto `entrega` más la clave interna `admite_seguimiento` (bool, que no se expone; por defecto `true` solo en `envio`).
 - Filtro `gestion_conector_registrar_seguimiento( $resultado, WC_Order $order, string $numero )`. Recibe `null`. Si la tienda lo atiende devuelve `true` (o `WP_Error`) y se encarga de guardar y avisar. Si sigue en `null`, el conector guarda `_gestion_seguimiento`, avisa con una nota al cliente y, si el pedido está en `processing`, lo pasa al primer estado de `despachado` o, si la tienda no aporta ninguno, a `completed`.
+- Filtro `gestion_conector_ruta_permitida( bool $permitida, WP_REST_Request $request, WP_User $usuario )`. Permite que una tienda amplíe la lista cerrada de rutas REST autorizadas para contraseñas de aplicación de usuarios gestores.
 
 ### Tienda sin extensiones
 
@@ -185,8 +187,17 @@ El flujo completo funciona en un WooCommerce estándar, sin ningún hook: un env
 
 ## API estándar de WooCommerce que usa la app
 
+Para usuarios gestores autenticados con contraseña de aplicación, el conector habilita únicamente estas rutas de `wc/v3`:
+
 - Listar y buscar productos: `GET /wc/v3/products`.
-- Fijar stock con +/-: `PUT /wc/v3/products/{id}` con `stock_quantity`. Riesgo conocido: fija un total y dos cambios simultáneos pueden pisarse; aceptado en el prototipo.
+- Listar categorías de productos: `GET /wc/v3/products/categories`.
+- Consultar un producto: `GET /wc/v3/products/{id}`.
+- Listar variaciones de un producto: `GET /wc/v3/products/{id}/variations`.
+- Consultar una variación: `GET /wc/v3/products/{id}/variations/{vid}`.
+- Fijar stock de producto: `PUT /wc/v3/products/{id}` únicamente con las claves `stock_quantity` y `manage_stock` en el cuerpo.
+- Fijar stock de variación: `PUT /wc/v3/products/{id}/variations/{vid}` únicamente con la clave `stock_quantity` en el cuerpo.
+
+Cualquier otro recurso (`payment_gateways`, `webhooks`, `orders`, `customers`, `settings`, `coupons`, `wp/v2/*`, lotes `batch/v1` o `wc/v3/products/batch`), cualquier método distinto (`POST`, `PATCH`, `DELETE`, `OPTIONS`, `HEAD`, `_method`, `X-HTTP-Method-Override`) o cualquier clave adicional en la consulta o el cuerpo responde **403** (`gestion_ruta_no_permitida`). Riesgo conocido de stock: fija un total y dos cambios simultáneos pueden pisarse; aceptado en el prototipo.
 
 ## Dominio
 
