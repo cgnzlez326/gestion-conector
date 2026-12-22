@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Gestión – Conector
  * Description: Expone la configuración de la tienda y registra ventas en local como pedidos de WooCommerce para la app de gestión.
- * Version: 0.1.0
+ * Version: 0.1.1
  * Author: Gestión
  * Requires at least: 6.5
  * Requires PHP: 8.2
@@ -18,7 +18,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
 
-define( 'GESTION_CONECTOR_VERSION', '0.1.0' );
+define( 'GESTION_CONECTOR_VERSION', '0.1.1' );
 define( 'GESTION_CONECTOR_FILE', __FILE__ );
 define( 'GESTION_CONECTOR_DIR', plugin_dir_path( __FILE__ ) );
 

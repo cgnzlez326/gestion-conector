@@ -45,6 +45,7 @@ class Gestion_Conector_Pedidos {
 	 */
 	public function registrar(): void {
 		add_action( 'rest_api_init', [ $this, 'registrar_rutas' ] );
+		add_filter( 'woocommerce_order_data_store_cpt_get_orders_query', [ self::class, 'excluir_ventas_local_cpt' ], 10, 2 );
 	}
 
 	/**
@@ -1071,7 +1072,23 @@ class Gestion_Conector_Pedidos {
 				],
 			];
 		} else {
-			$args['meta_query'] = [
+			// El almacenamiento clásico ignora meta_query: la condición se agrega en excluir_ventas_local_cpt().
+			$args['gestion_excluir_local'] = true;
+		}
+
+		return $args;
+	}
+
+	/**
+	 * Excluye las ventas en local en el almacenamiento clásico de pedidos (CPT).
+	 *
+	 * @param array<string, mixed> $query      Argumentos para WP_Query.
+	 * @param array<string, mixed> $query_vars Argumentos recibidos por wc_get_orders.
+	 * @return array<string, mixed>
+	 */
+	public static function excluir_ventas_local_cpt( array $query, array $query_vars ): array {
+		if ( ! empty( $query_vars['gestion_excluir_local'] ) ) {
+			$query['meta_query'][] = [
 				'relation' => 'OR',
 				[
 					'key'     => '_created_via',
@@ -1085,7 +1102,7 @@ class Gestion_Conector_Pedidos {
 			];
 		}
 
-		return $args;
+		return $query;
 	}
 
 	/**

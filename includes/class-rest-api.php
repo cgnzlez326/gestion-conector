@@ -432,12 +432,9 @@ class Gestion_Conector_Rest_Api {
 			[
 				'limit'      => 1,
 				'status'     => array_keys( wc_get_order_statuses() ),
-				'meta_query' => [
-					[
-						'key'   => self::META_ID_VENTA,
-						'value' => $id_venta,
-					],
-				],
+				// meta_key y meta_value funcionan en HPOS y en el almacenamiento clásico; meta_query, solo en HPOS.
+				'meta_key'   => self::META_ID_VENTA,
+				'meta_value' => $id_venta,
 			]
 		);
 
