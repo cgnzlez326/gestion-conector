@@ -136,12 +136,12 @@ Objeto **Pedido**. 404 si no existe, si es una venta en local, un reembolso o un
 | `seguimiento` | `numero` y, si es obligatoria, `boleta` | Pagado y con entrega que admite seguimiento. En `completed`, solo para corregir un número ya registrado | Guarda el número, avisa al cliente y deja el pedido en la etapa `entregados`. Permite corregirlo |
 | `listo-retiro` | `boleta` si es obligatoria | `retiro` en `processing`, si la tienda aporta ese estado | Cambia al estado aportado |
 | `entregado` | `boleta` si es obligatoria | Pagado y sin entregar. Si la entrega admite seguimiento, solo con número ya registrado | Estado `completed` |
-| `boleta` | `multipart/form-data`, campo `boleta` | Pedido pagado (también ya entregado) al que le corresponde boleta, con correo del cliente y con una boleta ya enviada | Reemplaza la boleta: envía el nuevo PDF al cliente |
+| `boleta` | `multipart/form-data`, campo `boleta` | Pedido pagado al que le corresponde boleta y con correo del cliente, si ya tiene una boleta enviada o si ya está cerrado (`etapa = entregados`) | Envía la boleta pendiente o reemplaza la anterior con el nuevo PDF al cliente |
 
 - En `acciones` los nombres son los mismos de la tabla.
-- Respuesta **200** con `{ "repetido": false, "pedido": { ... } }`.
+- Respuesta **200** con `{ "repetido": false, "pedido": { ... } }`, más un campo opcional `"aviso"` (texto breve en español) si la acción cerró el pedido pero la boleta no pudo enviarse y quedó pendiente.
 - **Repetición segura:** si el pedido ya está en el resultado pedido (mismo número, ya pagado, ya listo, ya entregado, ya cancelado) responde 200 con `"repetido": true`, sin cambiar nada ni reenviar correos.
-- **409** si la acción no corresponde al estado actual. **404** pedido inexistente. **400** datos inválidos. **503** si otra acción tiene bloqueado el pedido. **502** si no se pudo enviar el correo de la boleta. **500** si WooCommerce no dejó el pedido en el estado esperado: el conector lo comprueba releyendo el pedido antes de responder éxito.
+- **409** si la acción no corresponde al estado actual. **404** pedido inexistente. **400** datos inválidos. **503** si otra acción tiene bloqueado el pedido. **502** si falla `POST /pedidos/{id}/boleta` al enviar el correo. **500** si WooCommerce no dejó el pedido en el estado esperado: el conector lo comprueba releyendo el pedido antes de responder éxito.
 - Cada acción toma un bloqueo por pedido y vuelve a leer el pedido desde la base después de obtenerlo.
 - `numero`: texto de 1 a 60 caracteres con letras, números, espacios, `.`, `-`, `_` o `/`.
 - `boleta`: PDF de hasta 5 MB, validado por contenido y no solo por extensión. **El archivo no se conserva**: se adjunta al correo y se borra; el pedido guarda la fecha, el nombre y el hash. Subir el mismo archivo ya enviado es una repetición; uno distinto se envía y reemplaza el registro.
@@ -163,14 +163,15 @@ Cada tienda elige en **WooCommerce → Gestión** cuándo se adjunta la boleta d
 
 ### Un solo paso
 
-El dueño despacha cada pedido en una sola visita: la boleta viaja en la misma solicitud que la acción de despacho.
+El dueño despacha cada pedido en una sola visita: la boleta viaja en la misma solicitud que la acción de despacho y se adjunta al mismo correo de cierre que recibe el cliente.
 
 - `boleta.obligatoria` es `true` cuando se cumple todo: al pedido le corresponde boleta, está pagado, en estado `processing`, con la boleta aún no enviada y con correo del cliente.
 - En ese caso `seguimiento`, `listo-retiro` y `entregado` exigen el campo `boleta` en `multipart/form-data` y responden **400** si falta. Si no es obligatoria, el campo se rechaza con **400** para no descartar un archivo en silencio. Sin archivo, `seguimiento` acepta JSON o `multipart/form-data`.
-- Orden: validar todos los datos y la transición; enviar la boleta y registrarla; ejecutar la acción. Si falla el correo de la boleta responde **502** y el pedido no cambia.
-- Si la boleta se envió pero la acción falló, queda registrada y `obligatoria` pasa a `false`: al reintentar no se pide ni se reenvía.
+- Orden: validar todos los datos y la transición; preparar el PDF temporal; ejecutar la transición adjuntando el PDF únicamente al correo dirigido al cliente de ese pedido (`woocommerce_email_attachments`, nunca a correos de administrador ni de otros pedidos) y registrar los metadatos de boleta enviada solo si `woocommerce_email_sent` confirma el envío.
+- Respaldo: si el correo de cierre no salió con la boleta (por ejemplo, desactivado, fallido o diferido), el conector intenta enviarla con el correo de boleta propio. Si también falla, el pedido queda cerrado, la boleta queda pendiente y la respuesta **200** incluye el campo `"aviso"` con un texto breve en español.
+- Los filtros temporales y el archivo temporal se retiran siempre (`finally`), incluso ante excepciones.
 - Repetir la solicitud completa (mismo número y mismo PDF, por ejemplo por un doble toque) responde 200 con `repetido: true`, sin correos adicionales, aunque la boleta ya no sea obligatoria.
-- La acción `boleta` queda solo para reemplazar una boleta ya enviada.
+- La acción `boleta` permite enviar una boleta pendiente en un pedido ya cerrado (`etapa = entregados`, por ejemplo tras un fallo de correo o un cierre desde el panel) y reemplazar una boleta ya enviada.
 
 ### Extensión por tienda
 
@@ -178,12 +179,12 @@ El conector no conoce couriers ni estados propios de ninguna tienda. La tienda l
 
 - Filtro `gestion_conector_flujo( array $flujo )`. Por defecto `[ 'por_retirar' => [], 'despachado' => [], 'listo_retiro' => '' ]`. `por_retirar` y `despachado` son listas de estados (sin `wc-`): la primera forma esa etapa y la segunda se suma a `entregados`. `listo_retiro` es el estado que usa esa acción.
 - Filtro `gestion_conector_entrega( array $entrega, WC_Order $order )`. Recibe y devuelve el objeto `entrega` más la clave interna `admite_seguimiento` (bool, que no se expone; por defecto `true` solo en `envio`).
-- Filtro `gestion_conector_registrar_seguimiento( $resultado, WC_Order $order, string $numero )`. Recibe `null`. Si la tienda lo atiende devuelve `true` (o `WP_Error`) y se encarga de guardar y avisar. Si sigue en `null`, el conector guarda `_gestion_seguimiento`, avisa con una nota al cliente y, si el pedido está en `processing`, lo pasa al primer estado de `despachado` o, si la tienda no aporta ninguno, a `completed`.
+- Filtro `gestion_conector_registrar_seguimiento( $resultado, WC_Order $order, string $numero )`. Recibe `null`. Si la tienda lo atiende devuelve `true` (o `WP_Error`) y se encarga de guardar y avisar. Si sigue en `null`, el conector guarda `_gestion_seguimiento` y, si el pedido está en `processing`, lo pasa al primer estado de `despachado` o a `completed` (mostrando el número en el correo de cierre del cliente); si ya estaba despachado, avisa con una nota al cliente.
 - Filtro `gestion_conector_ruta_permitida( bool $permitida, WP_REST_Request $request, WP_User $usuario )`. Permite que una tienda amplíe la lista cerrada de rutas REST autorizadas para contraseñas de aplicación de usuarios gestores.
 
 ### Tienda sin extensiones
 
-El flujo completo funciona en un WooCommerce estándar, sin ningún hook: un envío pasa a `completed` al registrar el número (en WooCommerce significa pedido despachado y cerrado) y un retiro pasa a `completed` con `entregado`. El cliente recibe la nota con el número y el correo de pedido completado de WooCommerce. Corregir el número después envía solo la nota.
+El flujo completo funciona en un WooCommerce estándar, sin ningún hook: un envío pasa a `completed` al registrar el número (en WooCommerce significa pedido despachado y cerrado) y un retiro pasa a `completed` con `entregado`. El cliente recibe un solo correo (el nativo de pedido completado de WooCommerce) con el número de seguimiento incluido y la boleta PDF adjunta cuando corresponda. Corregir el número después envía una nota al cliente.
 
 ## API estándar de WooCommerce que usa la app
 

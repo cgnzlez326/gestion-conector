@@ -28,7 +28,7 @@ class Gestion_Conector_Email_Boleta extends WC_Email {
 		$this->id             = 'gestion_conector_boleta';
 		$this->customer_email = true;
 		$this->title          = __( 'Boleta del pedido (Gestión)', 'gestion-conector' );
-		$this->description    = __( 'Se envía al cliente con la boleta en PDF adjunta desde la app de gestión.', 'gestion-conector' );
+		$this->description    = __( 'Se envía al cliente con la boleta en PDF adjunta desde la app de gestión cuando se envía o reemplaza por separado, o como respaldo si no se adjuntó al correo de cierre.', 'gestion-conector' );
 		$this->template_base  = GESTION_CONECTOR_DIR . 'templates/';
 		$this->template_html  = 'emails/customer-gestion-boleta.php';
 		$this->template_plain = 'emails/plain/customer-gestion-boleta.php';
