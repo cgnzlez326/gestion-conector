@@ -27,10 +27,32 @@ class Gestion_Conector_Alcance_Rest {
 	private const CLAVES_STOCK_VARIACION  = [ 'stock_quantity' ];
 
 	/**
-	 * Registra el filtro previo al despacho REST.
+	 * Registra las restricciones. La prioridad máxima evita que otro filtro anule el rechazo.
 	 */
 	public function registrar(): void {
-		add_filter( 'rest_pre_dispatch', [ $this, 'filtrar_solicitud' ], 1, 3 );
+		add_filter( 'rest_pre_dispatch', [ $this, 'filtrar_solicitud' ], PHP_INT_MAX, 3 );
+		add_action( 'wp_authenticate_application_password_errors', [ $this, 'rechazar_xmlrpc' ], 10, 2 );
+	}
+
+	/**
+	 * Impide usar la contraseña de aplicación por XML-RPC, que no pasa por la lista REST.
+	 *
+	 * @param WP_Error $error   Errores de autenticación.
+	 * @param WP_User  $usuario Usuario que se autentica.
+	 */
+	public function rechazar_xmlrpc( WP_Error $error, WP_User $usuario ): void {
+		if ( defined( 'XMLRPC_REQUEST' ) && XMLRPC_REQUEST && $this->es_gestor( $usuario ) ) {
+			$error->add( 'gestion_xmlrpc_no_permitido', __( 'Esta contraseña de aplicación solo puede usarse con la API REST.', 'gestion-conector' ) );
+		}
+	}
+
+	/**
+	 * Indica si el usuario administra la tienda sin ser administrador del sitio.
+	 *
+	 * @param WP_User $usuario Usuario a evaluar.
+	 */
+	private function es_gestor( WP_User $usuario ): bool {
+		return user_can( $usuario, 'manage_woocommerce' ) && ! user_can( $usuario, 'manage_options' );
 	}
 
 	/**
@@ -53,7 +75,7 @@ class Gestion_Conector_Alcance_Rest {
 			return $result;
 		}
 
-		if ( ! user_can( $usuario, 'manage_woocommerce' ) || user_can( $usuario, 'manage_options' ) ) {
+		if ( ! $this->es_gestor( $usuario ) ) {
 			return $result;
 		}
 

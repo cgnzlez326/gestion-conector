@@ -49,7 +49,7 @@ Rutas permitidas por defecto:
 - `PUT /wp-json/wc/v3/products/{id}` (solo con las claves `stock_quantity` y `manage_stock` en el cuerpo)
 - `PUT /wp-json/wc/v3/products/{id}/variations/{vid}` (solo con la clave `stock_quantity` en el cuerpo)
 
-Se bloquean además lotes (`/batch/v1`, `/wc/v3/products/batch`), reescrituras de método (`_method`, `X-HTTP-Method-Override`), `OPTIONS`, `HEAD`, rutas con mayúsculas o barras finales inesperadas y cualquier clave adicional en la cadena de consulta o en el cuerpo.
+Se bloquean además lotes (`/batch/v1`, `/wc/v3/products/batch`), reescrituras de método (`_method`, `X-HTTP-Method-Override`), `OPTIONS`, `HEAD`, rutas con mayúsculas y cualquier clave adicional en la cadena de consulta o en el cuerpo de una escritura. La contraseña de aplicación tampoco sirve para XML-RPC.
 
 ## Filtros de extensión para tiendas
 

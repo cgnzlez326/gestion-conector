@@ -197,7 +197,7 @@ Para usuarios gestores autenticados con contraseña de aplicación, el conector 
 - Fijar stock de producto: `PUT /wc/v3/products/{id}` únicamente con las claves `stock_quantity` y `manage_stock` en el cuerpo.
 - Fijar stock de variación: `PUT /wc/v3/products/{id}/variations/{vid}` únicamente con la clave `stock_quantity` en el cuerpo.
 
-Cualquier otro recurso (`payment_gateways`, `webhooks`, `orders`, `customers`, `settings`, `coupons`, `wp/v2/*`, lotes `batch/v1` o `wc/v3/products/batch`), cualquier método distinto (`POST`, `PATCH`, `DELETE`, `OPTIONS`, `HEAD`, `_method`, `X-HTTP-Method-Override`) o cualquier clave adicional en la consulta o el cuerpo responde **403** (`gestion_ruta_no_permitida`). Riesgo conocido de stock: fija un total y dos cambios simultáneos pueden pisarse; aceptado en el prototipo.
+Cualquier otro recurso (`payment_gateways`, `webhooks`, `orders`, `customers`, `settings`, `coupons`, `wp/v2/*`, lotes `batch/v1` o `wc/v3/products/batch`), cualquier método distinto (`POST`, `PATCH`, `DELETE`, `OPTIONS`, `HEAD`, `_method`, `X-HTTP-Method-Override`) o cualquier clave adicional en la consulta o el cuerpo responde **403** (`gestion_ruta_no_permitida`). XML-RPC rechaza estas contraseñas de aplicación. Riesgo conocido de stock: fija un total y dos cambios simultáneos pueden pisarse; aceptado en el prototipo.
 
 ## Dominio
 
