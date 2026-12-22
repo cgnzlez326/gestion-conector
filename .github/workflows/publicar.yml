@@ -1,0 +1,41 @@
+# Al subir la versión del plugin en main, publica el ZIP que descargan las tiendas.
+name: Publicar versión
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: write
+
+concurrency: publicar
+
+jobs:
+  publicar:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Revisar sintaxis PHP
+        run: find . -name '*.php' -print0 | xargs -0 -n1 php -l
+
+      - name: Publicar si la versión es nueva
+        shell: bash
+        run: |
+          cabecera() { sed -n "s/^ \* $1: *//p" gestion-conector.php | tr -d '\r'; }
+          version="$(cabecera Version)"
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::Versión inválida: $version"; exit 1; }
+          grep -qF "define( 'GESTION_CONECTOR_VERSION', '$version' );" gestion-conector.php \
+            || { echo "::error::La cabecera y GESTION_CONECTOR_VERSION no coinciden"; exit 1; }
+
+          if git ls-remote --exit-code --tags origin "refs/tags/v$version" >/dev/null; then
+            echo "La versión $version ya está publicada."
+            exit 0
+          fi
+
+          git archive --format=zip --prefix=gestion-conector/ -o gestion-conector.zip HEAD
+          jq -n --arg version "$version" --arg requires "$(cabecera 'Requires at least')" --arg requires_php "$(cabecera 'Requires PHP')" \
+            '$ARGS.named' > version.json
+          gh release create "v$version" gestion-conector.zip version.json --target "$GITHUB_SHA" --title "$version" --generate-notes

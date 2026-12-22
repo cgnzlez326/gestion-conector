@@ -195,10 +195,12 @@ Para usuarios gestores autenticados con contraseña de aplicación, el conector 
 - Consultar un producto: `GET /wc/v3/products/{id}`.
 - Listar variaciones de un producto: `GET /wc/v3/products/{id}/variations`.
 - Consultar una variación: `GET /wc/v3/products/{id}/variations/{vid}`.
-- Fijar stock de producto: `PUT /wc/v3/products/{id}` únicamente con las claves `stock_quantity` y `manage_stock` en el cuerpo.
-- Fijar stock de variación: `PUT /wc/v3/products/{id}/variations/{vid}` únicamente con la clave `stock_quantity` en el cuerpo.
+- Fijar precio normal y stock de producto: `PUT /wc/v3/products/{id}` únicamente con las claves `regular_price`, `stock_quantity` y `manage_stock` en el cuerpo. `manage_stock` exige `stock_quantity`.
+- Fijar precio normal y stock de variación: `PUT /wc/v3/products/{id}/variations/{vid}` únicamente con las claves `regular_price` y `stock_quantity` en el cuerpo.
 
-Cualquier otro recurso (`payment_gateways`, `webhooks`, `orders`, `customers`, `settings`, `coupons`, `wp/v2/*`, lotes `batch/v1` o `wc/v3/products/batch`), cualquier método distinto (`POST`, `PATCH`, `DELETE`, `OPTIONS`, `HEAD`, `_method`, `X-HTTP-Method-Override`) o cualquier clave adicional en la consulta o el cuerpo responde **403** (`gestion_ruta_no_permitida`). XML-RPC rechaza estas contraseñas de aplicación. Riesgo conocido de stock: fija un total y dos cambios simultáneos pueden pisarse; aceptado en el prototipo.
+La app envía solo los campos modificados, en una única escritura. Antes de fijar stock comprueba que siga siendo el que se veía en pantalla.
+
+Cualquier otro recurso (`payment_gateways`, `webhooks`, `orders`, `customers`, `settings`, `coupons`, `wp/v2/*`, lotes `batch/v1` o `wc/v3/products/batch`), cualquier método distinto (`POST`, `PATCH`, `DELETE`, `OPTIONS`, `HEAD`, `_method`, `X-HTTP-Method-Override`) o cualquier clave adicional en la consulta o el cuerpo responde **403** (`gestion_ruta_no_permitida`). XML-RPC rechaza estas contraseñas de aplicación. Riesgo conocido de stock: fija un total y dos cambios en el mismo instante (entre la comprobación y la escritura) pueden pisarse; aceptado en el prototipo.
 
 ## Dominio
 

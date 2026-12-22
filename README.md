@@ -19,6 +19,16 @@ Plugin neutro de WordPress que conecta una tienda WooCommerce con la app de gest
    - **Todos los pedidos** (`todos`): se solicita boleta en todos los pedidos web.
 4. Habilita las categorías de producto y atributos globales que se expondrán en el manifiesto y guarda los cambios.
 
+## Actualizaciones
+
+Las tiendas con la versión 0.1.4 o posterior se actualizan solas: WordPress busca versiones nuevas unas dos veces al día e instala la última publicada en GitHub. La primera instalación, o el paso desde una versión anterior, se hace una vez subiendo `gestion-conector.zip` de la [última versión](https://github.com/cgnzlez326/gestion-conector/releases/latest).
+
+Para publicar, sube el número en `Version` y en `GESTION_CONECTOR_VERSION` (`gestion-conector.php`) y lleva el cambio a `main`. GitHub Actions crea la versión con su ZIP. Sin cambio de número no se publica nada.
+
+- **Llega a todas las tiendas sin confirmación**: prueba antes de subir el número. Para corregir una versión mala, publica otra con un número mayor.
+- Para detener la actualización automática en una tienda, usa el filtro `auto_update_plugin` de WordPress.
+- Una copia con `.git` nunca se actualiza sola, para no borrar el repositorio de desarrollo.
+
 ## Endpoints REST (`/wp-json/gestion/v1`)
 
 - `GET /manifest`: devuelve datos de la tienda, categorías habilitadas y atributos globales configurados en **WooCommerce → Gestión**.
@@ -46,8 +56,8 @@ Rutas permitidas por defecto:
 - `GET /wp-json/wc/v3/products/{id}`
 - `GET /wp-json/wc/v3/products/{id}/variations`
 - `GET /wp-json/wc/v3/products/{id}/variations/{vid}`
-- `PUT /wp-json/wc/v3/products/{id}` (solo con las claves `stock_quantity` y `manage_stock` en el cuerpo)
-- `PUT /wp-json/wc/v3/products/{id}/variations/{vid}` (solo con la clave `stock_quantity` en el cuerpo)
+- `PUT /wp-json/wc/v3/products/{id}` (solo con las claves `regular_price`, `stock_quantity` y `manage_stock` en el cuerpo; `manage_stock` exige `stock_quantity`)
+- `PUT /wp-json/wc/v3/products/{id}/variations/{vid}` (solo con las claves `regular_price` y `stock_quantity` en el cuerpo)
 
 Se bloquean además lotes (`/batch/v1`, `/wc/v3/products/batch`), reescrituras de método (`_method`, `X-HTTP-Method-Override`), `OPTIONS`, `HEAD`, rutas con mayúsculas y cualquier clave adicional en la cadena de consulta o en el cuerpo de una escritura. La contraseña de aplicación tampoco sirve para XML-RPC.
 

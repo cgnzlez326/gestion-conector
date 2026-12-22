@@ -23,8 +23,8 @@ class Gestion_Conector_Alcance_Rest {
 	private const PATRON_PRODUCTO         = '/\A\/wc\/v3\/products\/[1-9][0-9]*\z/';
 	private const PATRON_VARIACIONES      = '/\A\/wc\/v3\/products\/[1-9][0-9]*\/variations\z/';
 	private const PATRON_VARIACION        = '/\A\/wc\/v3\/products\/[1-9][0-9]*\/variations\/[1-9][0-9]*\z/';
-	private const CLAVES_STOCK_PRODUCTO   = [ 'stock_quantity', 'manage_stock' ];
-	private const CLAVES_STOCK_VARIACION  = [ 'stock_quantity' ];
+	private const CLAVES_EDICION_PRODUCTO  = [ 'regular_price', 'stock_quantity', 'manage_stock' ];
+	private const CLAVES_EDICION_VARIACION = [ 'regular_price', 'stock_quantity' ];
 
 	/**
 	 * Registra las restricciones. La prioridad máxima evita que otro filtro anule el rechazo.
@@ -134,11 +134,11 @@ class Gestion_Conector_Alcance_Rest {
 
 		if ( 'PUT' === $metodo ) {
 			if ( 1 === preg_match( self::PATRON_PRODUCTO, $ruta ) ) {
-				return $this->validar_escritura_stock( $request, $ruta, self::CLAVES_STOCK_PRODUCTO );
+				return $this->validar_escritura_producto( $request, $ruta, self::CLAVES_EDICION_PRODUCTO );
 			}
 
 			if ( 1 === preg_match( self::PATRON_VARIACION, $ruta ) ) {
-				return $this->validar_escritura_stock( $request, $ruta, self::CLAVES_STOCK_VARIACION );
+				return $this->validar_escritura_producto( $request, $ruta, self::CLAVES_EDICION_VARIACION );
 			}
 		}
 
@@ -176,7 +176,7 @@ class Gestion_Conector_Alcance_Rest {
 	}
 
 	/**
-	 * Valida que una escritura de stock solo incluya las claves permitidas en el cuerpo
+	 * Valida que una escritura de precio o stock solo incluya las claves permitidas en el cuerpo
 	 * y ninguna clave extra en query string, formulario, JSON o archivos.
 	 *
 	 * @param WP_REST_Request $request           Solicitud REST.
@@ -184,7 +184,7 @@ class Gestion_Conector_Alcance_Rest {
 	 * @param list<string>    $claves_permitidas Claves permitidas para el recurso.
 	 * @return bool
 	 */
-	private function validar_escritura_stock( WP_REST_Request $request, string $ruta, array $claves_permitidas ): bool {
+	private function validar_escritura_producto( WP_REST_Request $request, string $ruta, array $claves_permitidas ): bool {
 		if ( ! empty( $request->get_file_params() ) ) {
 			return false;
 		}
@@ -266,6 +266,7 @@ class Gestion_Conector_Alcance_Rest {
 			}
 		}
 
-		return array_key_exists( 'stock_quantity', $claves_enviadas );
+		return array_key_exists( 'stock_quantity', $claves_enviadas )
+			|| ( array_key_exists( 'regular_price', $claves_enviadas ) && ! array_key_exists( 'manage_stock', $claves_enviadas ) );
 	}
 }
