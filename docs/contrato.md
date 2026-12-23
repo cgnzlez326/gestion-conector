@@ -114,7 +114,7 @@ Objeto **Pedido**. 404 si no existe, si es una venta en local, un reembolso o un
     "seguimiento": { "numero": "ABC123", "url": "https://..." }
   },
   "cliente": { "nombre": "Ana Pérez", "email": "ana@example.com", "telefono": "+56911111111", "nota": "" },
-  "items": [ { "nombre": "Producto", "cantidad": 2, "total": 12990 } ],
+  "items": [ { "nombre": "Producto", "cantidad": 2, "total": 12990, "imagen": "https://...", "detalles": [ { "etiqueta": "Acabado", "valor": "Holo" } ] } ],
   "boleta": { "corresponde": true, "obligatoria": true, "enviada_el": null, "archivo": null },
   "acciones": [ "seguimiento" ]
 }
@@ -123,6 +123,9 @@ Objeto **Pedido**. 404 si no existe, si es una venta en local, un reembolso o un
 - `etapa` es `null` para estados sin etapa (por ejemplo, `cancelled`).
 - `pago.situacion`: `transferencia_por_confirmar`, `transferencia_pagada`, `pasarela_pagado`, `pasarela_sin_pagar`. Los métodos por transferencia son `bacs` (filtro `gestion_conector_metodos_transferencia`). Pagado es `$order->is_paid()`.
 - `entrega.tipo`: `envio` o `retiro`. Por defecto `retiro` si el método es `local_pickup` o `pickup_location`; si no, `envio`. `seguimiento` es `null` si no hay número; `url` puede ser `null`.
+- `items[].detalles` (desde 0.1.5): atributos visibles del producto y opciones elegidas que no estén ya en `nombre`. Los atributos se leen del producto actual; si se borró, solo quedan las opciones guardadas en el pedido.
+- `items[].imagen` (desde 0.1.5): foto de la opción comprada o, si no tiene, la del producto; `null` si no hay.
+- `GET /pedidos` no incluye `detalles` ni `imagen`.
 - `acciones` es la única fuente de qué puede hacer la app. La app muestra solo esos botones y el servidor vuelve a validar.
 - `boleta.obligatoria`: `true` si el siguiente paso de despacho exige adjuntar la boleta. Ver "Un solo paso".
 - Todos los textos van en texto plano, sin HTML ni entidades.

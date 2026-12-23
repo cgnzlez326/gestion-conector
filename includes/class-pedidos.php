@@ -230,7 +230,7 @@ class Gestion_Conector_Pedidos {
 			$pedidos = [];
 			foreach ( $ordenes as $orden_wc ) {
 				if ( $orden_wc instanceof WC_Order ) {
-					$pedidos[] = $this->serializar_pedido( $orden_wc, $flujo );
+					$pedidos[] = $this->serializar_pedido( $orden_wc, $flujo, false );
 				}
 			}
 		}
@@ -1626,9 +1626,10 @@ class Gestion_Conector_Pedidos {
 	 *
 	 * @param WC_Order                                                                         $order Pedido.
 	 * @param array{por_retirar: list<string>, despachado: list<string>, listo_retiro: string} $flujo Flujo normalizado.
+	 * @param bool                                                                             $con_detalles Incluye la foto y los atributos de cada producto; el listado los omite para no cargar todos los productos.
 	 * @return array<string, mixed>
 	 */
-	private function serializar_pedido( WC_Order $order, array $flujo ): array {
+	private function serializar_pedido( WC_Order $order, array $flujo, bool $con_detalles = true ): array {
 		$estado           = $order->get_status();
 		$es_transferencia = $this->es_transferencia( $order );
 		$esta_pagado      = $order->is_paid();
@@ -1682,11 +1683,16 @@ class Gestion_Conector_Pedidos {
 		$items = [];
 		foreach ( $order->get_items( 'line_item' ) as $item ) {
 			if ( $item instanceof WC_Order_Item_Product ) {
-				$items[] = [
+				$datos_item = [
 					'nombre'   => $this->texto_plano( (string) $item->get_name() ),
 					'cantidad' => (int) $item->get_quantity(),
 					'total'    => $this->formatear_monto( (float) $item->get_total() + (float) $item->get_total_tax() ),
 				];
+				if ( $con_detalles ) {
+					$datos_item['imagen']   = $this->imagen_de_item( $item );
+					$datos_item['detalles'] = $this->detalles_de_item( $item );
+				}
+				$items[] = $datos_item;
 			}
 		}
 
@@ -1721,6 +1727,61 @@ class Gestion_Conector_Pedidos {
 			],
 			'acciones'        => $acciones,
 		];
+	}
+
+	/**
+	 * Devuelve la foto de la opción comprada o, si no tiene, la del producto.
+	 *
+	 * @param WC_Order_Item_Product $item Ítem del pedido.
+	 * @return string|null
+	 */
+	private function imagen_de_item( WC_Order_Item_Product $item ): ?string {
+		$producto = $item->get_product();
+		$url      = $producto instanceof WC_Product ? wp_get_attachment_image_url( (int) $producto->get_image_id(), 'medium' ) : false;
+		return $url ? $url : null;
+	}
+
+	/**
+	 * Reúne lo que distingue al producto comprado: sus atributos visibles y las opciones elegidas.
+	 *
+	 * Las opciones que WooCommerce ya escribió en el nombre del ítem no se repiten.
+	 *
+	 * @param WC_Order_Item_Product $item Ítem del pedido.
+	 * @return list<array{etiqueta: string, valor: string}>
+	 */
+	private function detalles_de_item( WC_Order_Item_Product $item ): array {
+		$pares    = [];
+		$producto = wc_get_product( $item->get_product_id() );
+
+		if ( $producto instanceof WC_Product ) {
+			foreach ( $producto->get_attributes() as $atributo ) {
+				if ( ! $atributo instanceof WC_Product_Attribute || ! $atributo->get_visible() || ( $item->get_variation_id() && $atributo->get_variation() ) ) {
+					continue;
+				}
+				$valores = $atributo->is_taxonomy()
+					? wc_get_product_terms( $producto->get_id(), $atributo->get_name(), [ 'fields' => 'names' ] )
+					: $atributo->get_options();
+				$pares[] = [ wc_attribute_label( $atributo->get_name(), $producto ), implode( ', ', $valores ) ];
+			}
+		}
+
+		foreach ( $item->get_formatted_meta_data() as $meta ) {
+			$pares[] = [ $meta->display_key, $meta->display_value ];
+		}
+
+		$detalles = [];
+		foreach ( $pares as [ $etiqueta, $valor ] ) {
+			$etiqueta = $this->texto_plano( (string) $etiqueta );
+			$valor    = $this->texto_plano( (string) $valor );
+			if ( '' !== $etiqueta && '' !== $valor ) {
+				$detalles[] = [
+					'etiqueta' => $etiqueta,
+					'valor'    => $valor,
+				];
+			}
+		}
+
+		return $detalles;
 	}
 
 	/**
